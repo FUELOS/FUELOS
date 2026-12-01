@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.database import get_db
 from app.auth.dependencies import get_current_user
 from app.models.user import User
@@ -21,7 +22,17 @@ from app.models.shift import Shift
 from app.models.transaction import Transaction
 from app.models.base import ShiftStatus, TransactionType, PaymentMethod, UserRole
 
-router = APIRouter(prefix="/api/simulate", tags=["Simülatör"])
+def _require_simulator_enabled() -> None:
+    """Simulatorler yalnizca DEBUG/gelistirme ortaminda acik; canlida sahte islem eklenemez."""
+    if not get_settings().DEBUG:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+
+router = APIRouter(
+    prefix="/api/simulate",
+    tags=["Simülatör"],
+    dependencies=[Depends(_require_simulator_enabled)],
+)
 
 
 # ─── Yardımcı fonksiyonlar ───────────────────────────────────────────

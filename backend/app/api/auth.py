@@ -78,6 +78,7 @@ async def login(
         "email": user.email,
         "role": user.role.value,
         "company_id": str(user.company_id),
+        "scope": "access",
     }
     if user.station_id:
         token_data["station_id"] = str(user.station_id)
