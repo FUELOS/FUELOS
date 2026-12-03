@@ -89,7 +89,12 @@ async def account_totals(
             func.coalesce(func.sum(case((CreditPayment.kind == CreditEntryKind.ADJUSTMENT, CreditPayment.amount), else_=0)), 0).label("adjustments"),
             func.max(case((CreditPayment.kind == CreditEntryKind.PAYMENT, CreditPayment.payment_date), else_=None)).label("last_at"),
         )
-        .where(payment_col.in_(ids), CreditPayment.voided_at.is_(None), CreditPayment.payment_date <= as_of)
+        .where(
+            payment_col.in_(ids),
+            CreditPayment.voided_at.is_(None),
+            CreditPayment.approval_status == "approved",
+            CreditPayment.payment_date <= as_of,
+        )
         .group_by(payment_col)
     )
 
@@ -209,6 +214,15 @@ class LedgerPaymentRecord:
     reference: str | None = None
     note: str | None = None
     voided_at: datetime | None = None
+    approval_status: str = "approved"
+
+
+def _is_active_payment(p: Any, ref_now: datetime) -> bool:
+    return (
+        getattr(p, "voided_at", None) is None
+        and str(getattr(p, "approval_status", "approved")) == "approved"
+        and ensure_utc(p.payment_date) <= ref_now
+    )
 
 
 def _kind_value(kind: Any) -> str:
@@ -251,7 +265,7 @@ def compute_overdue_amount(
         return None
 
     ref_now = ensure_utc(now or datetime.now(timezone.utc))
-    active_payments = [p for p in payments if getattr(p, "voided_at", None) is None and ensure_utc(p.payment_date) <= ref_now]
+    active_payments = [p for p in payments if _is_active_payment(p, ref_now)]
 
     debits: list[tuple[datetime, str, Decimal]] = []
     for s in sales:
@@ -313,7 +327,7 @@ def build_statement(
     acc_type = CreditAccountType(str(getattr(account_type, "value", account_type)))
     ref_now = ensure_utc(now or datetime.now(timezone.utc))
     sales = [s for s in sales if ensure_utc(s.sale_time) <= ref_now]
-    active_payments = [p for p in payments if getattr(p, "voided_at", None) is None and ensure_utc(p.payment_date) <= ref_now]
+    active_payments = [p for p in payments if _is_active_payment(p, ref_now)]
     start_utc, end_utc = istanbul_day_bounds(date_from, date_to)
 
     # Tüm zamanlar özeti (AccountBalance)
@@ -555,7 +569,11 @@ async def build_account_statement(
     payments = (
         await db.execute(
             select(CreditPayment)
-            .where(payment_col == account_id, CreditPayment.voided_at.is_(None))
+            .where(
+                payment_col == account_id,
+                CreditPayment.voided_at.is_(None),
+                CreditPayment.approval_status == "approved",
+            )
             .order_by(CreditPayment.payment_date.asc())
         )
     ).scalars().all()
@@ -569,5 +587,41 @@ async def build_account_statement(
         payment_term_days=payment_term_days,
         date_from=date_from,
         date_to=date_to,
+        now=now,
+    )
+
+
+async def account_overdue_amount(
+    db: AsyncSession,
+    account_type: CreditAccountType | str,
+    account_id: uuid.UUID,
+    payment_term_days: int | None,
+    *,
+    now: datetime | None = None,
+) -> Decimal | None:
+    """Veritabanı üzerinden tek hesabın FIFO vadesi geçmiş ödenmemiş borcunu hesaplar."""
+    if payment_term_days is None:
+        return None
+    sale_col, payment_col = _account_columns(account_type)
+    sales = (
+        await db.execute(
+            select(CreditSale).where(sale_col == account_id).order_by(CreditSale.sale_time.asc())
+        )
+    ).scalars().all()
+    payments = (
+        await db.execute(
+            select(CreditPayment)
+            .where(
+                payment_col == account_id,
+                CreditPayment.voided_at.is_(None),
+                CreditPayment.approval_status == "approved",
+            )
+            .order_by(CreditPayment.payment_date.asc())
+        )
+    ).scalars().all()
+    return compute_overdue_amount(
+        sales,
+        payments,
+        payment_term_days=payment_term_days,
         now=now,
     )

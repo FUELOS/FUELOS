@@ -193,6 +193,13 @@ class CreditDriver(TimestampMixin, Base):
     tc_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True, comment="HMAC kör indeks")
     phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    kvkk_consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="KVKK aydınlatma ve açık rıza onay zamanı",
+    )
+    kvkk_consent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    anonymized_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="KVKK silme/anonimleştirme zamanı",
+    )
 
     company: Mapped["CreditCompany"] = relationship("CreditCompany", back_populates="drivers")
 
@@ -206,7 +213,15 @@ class CreditCustomer(TimestampMixin, Base):
     __tablename__ = "credit_customers"
     __table_args__ = (
         UniqueConstraint("station_id", "tc_hash", name="uq_credit_customers_station_tc"),
+        Index(
+            "uq_credit_customers_station_active_plate", "station_id", "plate",
+            unique=True, postgresql_where=text("is_active AND plate IS NOT NULL"),
+        ),
         CheckConstraint("credit_limit IS NULL OR credit_limit >= 0", name="ck_credit_customers_limit"),
+        CheckConstraint(
+            "payment_term_days IS NULL OR (payment_term_days >= 1 AND payment_term_days <= 365)",
+            name="ck_credit_customers_term",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=generate_uuid)
@@ -226,7 +241,17 @@ class CreditCustomer(TimestampMixin, Base):
         Boolean, default=True, nullable=False, comment="Veresiye alım yetkisi açık mı",
     )
     credit_limit: Mapped[Decimal | None] = mapped_column(
-        Numeric(14, 2), nullable=True, comment="Opsiyonel kredi limiti (TL); NULL = limitsiz",
+        Numeric(14, 2), nullable=True, comment="Kredi limiti (TL)",
+    )
+    payment_term_days: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="Ödeme vadesi (gün)",
+    )
+    kvkk_consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="KVKK aydınlatma ve açık rıza onay zamanı",
+    )
+    kvkk_consent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    anonymized_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="KVKK silme/anonimleştirme zamanı",
     )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
@@ -370,6 +395,10 @@ class CreditPayment(Base):
             "(kind = 'payment' AND amount > 0) OR (kind = 'adjustment' AND amount <> 0)",
             name="ck_credit_payments_amount",
         ),
+        CheckConstraint(
+            "approval_status IN ('approved', 'pending_approval', 'rejected')",
+            name="ck_credit_payments_approval_status",
+        ),
         Index("ix_credit_payments_station_date", "station_id", "payment_date"),
         Index("ix_credit_payments_company_date", "credit_company_id", "payment_date"),
         Index("ix_credit_payments_customer_date", "credit_customer_id", "payment_date"),
@@ -396,6 +425,14 @@ class CreditPayment(Base):
     recorded_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
     )
+    approval_status: Mapped[str] = mapped_column(
+        String(20), default="approved", server_default="approved", nullable=False,
+        comment="approved | pending_approval | rejected (maker-checker)",
+    )
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     voided_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
@@ -422,3 +459,32 @@ class CreditPayment(Base):
 
     def __repr__(self) -> str:
         return f"<CreditPayment(id={self.id}, kind={self.kind}, amount={self.amount})>"
+
+
+class CreditAccessLog(Base):
+    """
+    KVKK ve finansal yönetişim denetim izi (hassas belge görüntüleme,
+    kimlik fotoğrafı yükleme, T.C. sorgulama, anonimleştirme, çift onay).
+    """
+
+    __tablename__ = "credit_access_logs"
+    __table_args__ = (
+        Index("ix_credit_access_logs_station_time", "station_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=generate_uuid)
+    station_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("stations.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
+    user_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    user_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    target_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    target_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    detail: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False,
+    )

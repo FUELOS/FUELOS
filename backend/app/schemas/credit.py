@@ -119,6 +119,9 @@ class DriverCreate(BaseModel):
     full_name: str = Field(max_length=255)
     tc_no: str
     phone: str | None = Field(default=None, max_length=20)
+    kvkk_consent: bool = Field(
+        description="KVKK aydınlatma metni ve açık rıza onayı",
+    )
 
     _tc = field_validator("tc_no")(_validate_tc)
     _phone = field_validator("phone")(_clean_optional)
@@ -127,6 +130,13 @@ class DriverCreate(BaseModel):
     @classmethod
     def _name(cls, v):
         return _clean_required(v, "Sürücü adı")
+
+    @field_validator("kvkk_consent")
+    @classmethod
+    def _consent(cls, v: bool) -> bool:
+        if v is not True:
+            raise ValueError("Sürücü T.C. kimlik kaydı için KVKK aydınlatma ve açık rıza onayı zorunludur")
+        return v
 
 
 class DriverUpdate(BaseModel):
@@ -154,6 +164,8 @@ class DriverResponse(BaseModel):
     tc_masked: str
     phone: str | None = None
     is_active: bool
+    kvkk_consent_at: datetime | None = None
+    anonymized_at: datetime | None = None
     created_at: datetime
 
 
@@ -246,6 +258,7 @@ class CreditCompanyDetail(CreditCompanySummary):
 
 VerifyReason = Literal[
     "plate_not_registered",    # plaka bu istasyonda hiçbir şirkete kayıtlı değil
+    "plate_ambiguous",         # aynı plaka birden fazla kayıtla çakışıyor
     "vehicle_inactive",        # araç pasife alınmış
     "company_not_authorized",  # şirketin yakıt alım yetkisi sonlandırılmış
     "driver_required",         # sürücü seçilmedi / T.C. girilmedi
@@ -253,6 +266,10 @@ VerifyReason = Literal[
     "driver_inactive",         # sürücü pasife alınmış
     "driver_tc_mismatch",      # girilen T.C. kayıtlı sürücüyle eşleşmiyor
     "credit_limit_exceeded",   # tanımlı kredi limiti aşılıyor
+    "overdue_balance",         # vadesi geçmiş ödenmemiş borç bulunuyor
+    "customer_inactive",       # bireysel müşteri pasife alınmış
+    "customer_tc_required",    # bireysel müşteri T.C. doğrulaması girilmedi
+    "customer_tc_mismatch",    # girilen T.C. müşteri kaydıyla eşleşmiyor
 ]
 
 
@@ -303,7 +320,11 @@ class CreditCustomerCreate(BaseModel):
     phone: str = Field(max_length=20)
     plate: str | None = None
     credit_limit: Money | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    payment_term_days: int | None = Field(default=None, ge=1, le=365)
     notes: str | None = None
+    kvkk_consent: bool = Field(
+        description="KVKK aydınlatma metni ve açık rıza onayı",
+    )
 
     _tc = field_validator("tc_no")(_validate_tc)
     _notes = field_validator("notes")(_clean_optional)
@@ -323,6 +344,13 @@ class CreditCustomerCreate(BaseModel):
     def _plate(cls, v):
         return None if v in (None, "") else _validate_plate(v)
 
+    @field_validator("kvkk_consent")
+    @classmethod
+    def _consent(cls, v: bool) -> bool:
+        if v is not True:
+            raise ValueError("Müşteri kişisel veri kaydı için KVKK aydınlatma ve açık rıza onayı zorunludur")
+        return v
+
 
 class CreditCustomerUpdate(BaseModel):
     full_name: str | None = Field(default=None, max_length=255)
@@ -330,6 +358,7 @@ class CreditCustomerUpdate(BaseModel):
     plate: str | None = None
     is_active: bool | None = None
     credit_limit: Money | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    payment_term_days: int | None = Field(default=None, ge=1, le=365)
     notes: str | None = None
 
     @field_validator("full_name")
@@ -359,6 +388,9 @@ class CreditCustomerSummary(BaseModel):
     has_id_photo: bool = False
     id_photo_document_id: uuid.UUID | None = None
     credit_limit: Money | None = None
+    payment_term_days: int | None = None
+    kvkk_consent_at: datetime | None = None
+    anonymized_at: datetime | None = None
     balance: AccountBalance | None = None
     created_at: datetime
 
@@ -427,6 +459,8 @@ class CreditSaleInput(BaseModel):
         else:
             if self.credit_customer_id is None:
                 raise ValueError("Bireysel veresiye için müşteri seçimi zorunludur")
+            if self.customer_tc is None:
+                raise ValueError("Bireysel veresiye satışı için müşterinin T.C. kimlik numarası doğrulaması zorunludur")
             if self.credit_company_id is not None or self.vehicle_id is not None or self.driver_id is not None:
                 raise ValueError("Bireysel veresiye satışında şirket/araç/sürücü belirtilemez")
         return self
@@ -549,6 +583,24 @@ class CreditPaymentVoid(BaseModel):
         return _clean_required(v, "İptal gerekçesi")
 
 
+class CreditAdjustmentReject(BaseModel):
+    reason: str = Field(max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, v):
+        return _clean_required(v, "Red gerekçesi")
+
+
+class CreditAnonymizeRequest(BaseModel):
+    reason: str = Field(max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, v):
+        return _clean_required(v, "KVKK silme/anonimleştirme gerekçesi")
+
+
 class CreditPaymentResponse(_ORM):
     id: uuid.UUID
     station_id: uuid.UUID
@@ -563,8 +615,24 @@ class CreditPaymentResponse(_ORM):
     reference: str | None = None
     note: str | None = None
     recorded_by: uuid.UUID | None = None
+    approval_status: Literal["approved", "pending_approval", "rejected"] = "approved"
+    approved_by: uuid.UUID | None = None
+    approved_at: datetime | None = None
     voided_at: datetime | None = None
     void_reason: str | None = None
+    created_at: datetime
+
+
+class CreditAccessLogResponse(_ORM):
+    id: uuid.UUID
+    station_id: uuid.UUID
+    user_id: uuid.UUID | None = None
+    user_email: str | None = None
+    user_role: str | None = None
+    action: str
+    target_type: str
+    target_id: uuid.UUID | None = None
+    detail: str | None = None
     created_at: datetime
 
 

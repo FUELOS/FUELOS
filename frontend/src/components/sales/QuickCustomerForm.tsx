@@ -22,6 +22,7 @@ export const QuickCustomerForm: React.FC<QuickCustomerFormProps> = ({
   const [phone, setPhone] = useState("");
   const [plate, setPlate] = useState("");
   const [idPhotoFile, setIdPhotoFile] = useState<File | null>(null);
+  const [kvkkConsent, setKvkkConsent] = useState(false);
   const [saving, setSaving] = useState(false);
   const [createdCustomer, setCreatedCustomer] = useState<CreditCustomerSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +41,10 @@ export const QuickCustomerForm: React.FC<QuickCustomerFormProps> = ({
       setError(t("creditsale.tc_hint_invalid"));
       return;
     }
+    if (!kvkkConsent) {
+      setError(t("veresiye.kvkk_consent_required"));
+      return;
+    }
     setSaving(true);
     try {
       let created = createdCustomer;
@@ -50,6 +55,7 @@ export const QuickCustomerForm: React.FC<QuickCustomerFormProps> = ({
         tc_no: tcNo.trim(),
         phone: phone.trim(),
         plate: plate.trim() ? normalizePlate(plate) : undefined,
+        kvkk_consent: true,
       });
       created = res.data;
       setCreatedCustomer(created);
@@ -156,6 +162,20 @@ export const QuickCustomerForm: React.FC<QuickCustomerFormProps> = ({
         />
       </div>
 
+      <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+        {t("veresiye.customer_default_terms_hint")}
+      </p>
+      <label className="flex items-start gap-2 text-[11px] font-medium text-slate-700 dark:text-zinc-300">
+        <input
+          type="checkbox"
+          checked={kvkkConsent}
+          disabled={saving || Boolean(createdCustomer)}
+          onChange={(e) => setKvkkConsent(e.target.checked)}
+          className="mt-0.5 accent-blue-600"
+        />
+        <span>{t("veresiye.kvkk_consent_label")}</span>
+      </label>
+
       {error && (
         <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-[11px] font-semibold text-rose-700 dark:text-rose-300">
           {error}
@@ -167,7 +187,7 @@ export const QuickCustomerForm: React.FC<QuickCustomerFormProps> = ({
           className="text-xs font-semibold text-slate-600 mr-3">{t("veresiye.continue_without_photo")}</button>}
         <button
           type="button"
-          disabled={saving || !fullName.trim() || !phone.trim() || !isValidTc(tcNo)}
+          disabled={saving || !fullName.trim() || !phone.trim() || !isValidTc(tcNo) || !kvkkConsent}
           onClick={handleCreate}
           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold"
         >

@@ -62,10 +62,11 @@ async def _run(monkeypatch):
         other_shift = await req('POST', '/shifts/open', auth['other'], 201,
                     json=dict(station_id=stations[0]['id'], opening_cash='0'))
         customer = await req('POST', '/veresiye/customers', mgr, 201, json=dict(
-                    full_name=f'Audit {suffix}', tc_no='10000000146', phone='05000000000', plate='06AAA123'))
+                    full_name=f'Audit {suffix}', tc_no='10000000146', phone='05000000000',
+                    plate='06AAA123', kvkk_consent=True))
         sale = dict(shift_id=shift['id'], type='fuel', payment_method='veresiye', amount='1000.00',
                     liters='20', fuel_type='Motorin', credit=dict(account_type='individual',
-                    credit_customer_id=customer['id'], plate='06NEW123'))
+                    credit_customer_id=customer['id'], customer_tc='10000000146', plate='06NEW123'))
         sale_key = {**cashier, 'Idempotency-Key': str(uuid.uuid4())}
         a = await req('POST', '/transactions', sale_key, 201, json=sale)
         b = await req('POST', '/transactions', sale_key, 201, json=sale)
@@ -120,10 +121,12 @@ async def _run(monkeypatch):
         assert not {p['id'] for p in page1.json()} & {p['id'] for p in page2.json()}
 
         limited_customer = await req('POST', '/veresiye/customers', mgr, 201, json=dict(
-            full_name=f'Payment limit {suffix}', tc_no='11111111110', phone='05000000001'))
+            full_name=f'Payment limit {suffix}', tc_no='11111111110', phone='05000000001',
+            kvkk_consent=True))
         await req('POST', '/transactions', cashier, 201, json={
             **sale, 'amount': '300.00',
-            'credit': {**sale['credit'], 'credit_customer_id': limited_customer['id']},
+            'credit': {**sale['credit'], 'credit_customer_id': limited_customer['id'],
+                       'customer_tc': '11111111110'},
         })
         limited_payment = {**payment, 'credit_customer_id': limited_customer['id']}
         await req('POST', '/veresiye/payments', mgr, 409, json={**limited_payment, 'amount': '305.00'})
@@ -151,7 +154,8 @@ async def _run(monkeypatch):
             session = await req('GET', '/auth/me', mgr)
             assert session.get('individual_credit_enabled') is False
             await req('POST', '/veresiye/customers', mgr, 403, json=dict(
-                full_name='Disabled customer', tc_no='11111111110', phone='05000000000'))
+                full_name='Disabled customer', tc_no='11111111110', phone='05000000000',
+                kvkk_consent=True))
             await req('POST', '/transactions', cashier, 403, json=sale)
             await req('POST', '/veresiye/sales/link', mgr, 403, json=dict(
                 transaction_id=str(legacy.id), account_type='individual', credit_customer_id=customer['id']))

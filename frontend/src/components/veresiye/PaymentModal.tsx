@@ -84,10 +84,12 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     else if (maxPayment === 0) balanceError = t("veresiye.payment_no_balance");
     else if (numeric > maxPayment) balanceError = t("veresiye.payment_exceeds_balance");
   }
+  const adjustmentExceedsBalance =
+    kind === "adjustment" && numeric > 0 && currentBalance !== null && numeric > maxPayment;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting.current || balanceError) return;
+    if (submitting.current || balanceError || adjustmentExceedsBalance) return;
     if (!Number.isFinite(numeric) || (kind === "payment" ? numeric <= 0 : numeric === 0)) {
       setError(t("veresiye.error_save"));
       return;
@@ -220,9 +222,19 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               <p role="alert" className="mt-1 text-xs font-semibold text-rose-700 dark:text-rose-300">{balanceError}</p>
             )}
             {kind === "adjustment" && (
-              <p className="mt-1 text-[11px] font-medium text-slate-500 dark:text-zinc-400">
-                {t("veresiye.adjustment_amount_hint")}
-              </p>
+              <>
+                <p className="mt-1 text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                  {t("veresiye.adjustment_amount_hint")}
+                </p>
+                {adjustmentExceedsBalance && (
+                  <p role="alert" className="mt-1 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                    {t("veresiye.adjustment_exceeds_balance")}
+                  </p>
+                )}
+                <p className="mt-1 text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                  {t("veresiye.adjustment_maker_checker_hint")}
+                </p>
+              </>
             )}
           </div>
 
@@ -304,7 +316,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           </button>
           <button
             type="submit"
-            disabled={saving || Boolean(balanceError)}
+            disabled={saving || Boolean(balanceError) || adjustmentExceedsBalance}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-emerald-600/20 transition"
           >
             {saving && <Loader2 size={14} className="animate-spin" />}

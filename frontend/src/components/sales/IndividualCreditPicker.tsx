@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Search, UserPlus } from "lucide-react";
 import { useLanguage } from "@/context/LanguageContext";
+import { useAuth } from "@/context/AuthContext";
 import { apiClient } from "@/lib/api";
 import { apiErrorMessage, formatPlate, isValidTc } from "@/lib/veresiye";
 import { QuickCustomerForm } from "@/components/sales/QuickCustomerForm";
@@ -13,6 +14,8 @@ interface IndividualCreditPickerProps {
 
 export function IndividualCreditPicker({ stationId, onCreditInputChange }: IndividualCreditPickerProps) {
   const { t } = useLanguage();
+  const { user } = useAuth();
+  const isCashier = user?.role === "cashier";
   const [customerSearch, setCustomerSearch] = useState("");
   const [customers, setCustomers] = useState<CreditCustomerSummary[]>([]);
   const [loadingCustomers, setLoadingCustomers] = useState(false);
@@ -28,18 +31,24 @@ export function IndividualCreditPicker({ stationId, onCreditInputChange }: Indiv
       return;
     }
     const cleanTc = customerTc.trim();
-    if (cleanTc.length > 0 && !isValidTc(cleanTc)) {
+    if (!isValidTc(cleanTc)) {
       onCreditInputChange(null);
       return;
     }
     onCreditInputChange({
       account_type: "individual",
       credit_customer_id: selectedCustomer.id,
-      ...(cleanTc.length === 11 ? { customer_tc: cleanTc } : {}),
+      customer_tc: cleanTc,
     });
   }, [selectedCustomer, customerTc, onCreditInputChange]);
 
   useEffect(() => {
+    if (isCashier && customerSearch.trim().length < 2) {
+      setCustomers([]);
+      setLoadingCustomers(false);
+      setSearchError(null);
+      return;
+    }
     let cancelled = false;
     const timer = setTimeout(async () => {
       setLoadingCustomers(true);
@@ -66,7 +75,7 @@ export function IndividualCreditPicker({ stationId, onCreditInputChange }: Indiv
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [customerSearch, stationId, t]);
+  }, [customerSearch, isCashier, stationId, t]);
 
   const customerTcValid = customerTc.trim() ? isValidTc(customerTc) : null;
 
@@ -116,6 +125,10 @@ export function IndividualCreditPicker({ stationId, onCreditInputChange }: Indiv
           </div>
         ) : searchError ? (
           <p role="alert" className="py-3 text-center text-xs text-rose-600">{searchError}</p>
+        ) : isCashier && customerSearch.trim().length < 2 && !selectedCustomer ? (
+          <p className="py-3 text-center text-xs text-slate-500 dark:text-zinc-400">
+            {t("creditsale.cashier_search_min_chars")}
+          </p>
         ) : customers.length === 0 ? (
           <div className="py-3 text-center text-xs text-slate-500">
             {t("creditsale.no_customers_found")}
@@ -163,9 +176,10 @@ export function IndividualCreditPicker({ stationId, onCreditInputChange }: Indiv
             type="text"
             inputMode="numeric"
             maxLength={11}
+            required
             value={customerTc}
             onChange={(e) => setCustomerTc(e.target.value.replace(/\D/g, "").slice(0, 11))}
-            placeholder="11 haneli T.C. no (opsiyonel)"
+            placeholder="11 haneli T.C. no"
             className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-xs font-mono text-slate-900 dark:text-white"
           />
           <p className="text-[10px] text-slate-500 dark:text-zinc-400">

@@ -12,17 +12,19 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, field_validator
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.auth.dependencies import get_current_user, require_role
+from app.config import get_settings
 from app.database import get_db
 from app.models.base import CreditAccountType, UserRole
 from app.models.credit import (
+    CreditAccessLog,
     CreditCompany,
     CreditCustomer,
     CreditDriver,
@@ -31,6 +33,8 @@ from app.models.credit import (
 from app.models.user import User
 from app.schemas.credit import (
     AccountBalance,
+    CreditAccessLogResponse,
+    CreditAnonymizeRequest,
     CreditCompanyAuthorizationUpdate,
     CreditCompanyCreate,
     CreditCompanyDetail,
@@ -50,7 +54,7 @@ from app.schemas.credit import (
     VerifyRequest,
     VerifyResponse,
 )
-from app.services import credit_access, credit_ledger, credit_verification, pii, rate_limit
+from app.services import credit_access, credit_documents, credit_ledger, credit_verification, pii, rate_limit
 
 router = APIRouter(prefix="/api/veresiye", tags=["Veresiye Hesaplar"])
 
@@ -91,15 +95,18 @@ def _like(term: str) -> str:
     return f"%{escaped}%"
 
 
-def _driver_response(driver: CreditDriver) -> DriverResponse:
+def _driver_response(driver: CreditDriver, *, is_manager: bool = True) -> DriverResponse:
     """Sürücü kaydını yalnızca maskeli T.C. kimlik no ile şemaya çevirir."""
+    phone_val = driver.phone if is_manager else (pii.mask_phone(driver.phone) if driver.phone else None)
     return DriverResponse(
         id=driver.id,
         credit_company_id=driver.credit_company_id,
         full_name=driver.full_name,
         tc_masked=pii.masked_tc_from_token(driver.tc_encrypted),
-        phone=driver.phone,
+        phone=phone_val,
         is_active=driver.is_active,
+        kvkk_consent_at=driver.kvkk_consent_at,
+        anonymized_at=driver.anonymized_at,
         created_at=driver.created_at,
     )
 
@@ -130,7 +137,7 @@ def _company_summary(
 
 
 def _company_detail(
-    company: CreditCompany, balance: AccountBalance | None
+    company: CreditCompany, balance: AccountBalance | None, *, is_manager: bool = True
 ) -> CreditCompanyDetail:
     vehicles = sorted(company.vehicles, key=lambda v: (not v.is_active, v.plate))
     drivers = sorted(company.drivers, key=lambda d: (not d.is_active, d.full_name.lower()))
@@ -154,46 +161,52 @@ def _company_detail(
         driver_count=sum(1 for d in company.drivers if d.is_active),
         balance=balance,
         vehicles=[_vehicle_response(v) for v in vehicles],
-        drivers=[_driver_response(d) for d in drivers],
+        drivers=[_driver_response(d, is_manager=is_manager) for d in drivers],
         created_at=company.created_at,
         updated_at=company.updated_at,
     )
 
 
 def _customer_summary(
-    customer: CreditCustomer, balance: AccountBalance | None
+    customer: CreditCustomer, balance: AccountBalance | None, *, is_manager: bool = True
 ) -> CreditCustomerSummary:
     return CreditCustomerSummary(
         id=customer.id,
         station_id=customer.station_id,
         full_name=customer.full_name,
         tc_masked=pii.masked_tc_from_token(customer.tc_encrypted),
-        phone=customer.phone,
+        phone=customer.phone if is_manager else pii.mask_phone(customer.phone),
         plate=customer.plate,
         is_active=customer.is_active,
         has_id_photo=customer.has_id_photo,
         id_photo_document_id=customer.id_photo_document_id,
         credit_limit=customer.credit_limit if balance is not None else None,
+        payment_term_days=customer.payment_term_days if balance is not None else None,
+        kvkk_consent_at=customer.kvkk_consent_at,
+        anonymized_at=customer.anonymized_at,
         balance=balance,
         created_at=customer.created_at,
     )
 
 
 def _customer_detail(
-    customer: CreditCustomer, balance: AccountBalance | None
+    customer: CreditCustomer, balance: AccountBalance | None, *, is_manager: bool = True
 ) -> CreditCustomerDetail:
     return CreditCustomerDetail(
         id=customer.id,
         station_id=customer.station_id,
         full_name=customer.full_name,
         tc_masked=pii.masked_tc_from_token(customer.tc_encrypted),
-        phone=customer.phone,
+        phone=customer.phone if is_manager else pii.mask_phone(customer.phone),
         plate=customer.plate,
         is_active=customer.is_active,
         has_id_photo=customer.has_id_photo,
         id_photo_document_id=customer.id_photo_document_id,
         credit_limit=customer.credit_limit if balance is not None else None,
-        notes=customer.notes,
+        payment_term_days=customer.payment_term_days if balance is not None else None,
+        kvkk_consent_at=customer.kvkk_consent_at,
+        anonymized_at=customer.anonymized_at,
+        notes=customer.notes if is_manager else None,
         balance=balance,
         created_at=customer.created_at,
         updated_at=customer.updated_at,
@@ -263,21 +276,43 @@ async def _ensure_station_active_plates_free(
     plates: list[str],
     *,
     exclude_company_id: uuid.UUID | None = None,
+    exclude_vehicle_id: uuid.UUID | None = None,
+    exclude_customer_id: uuid.UUID | None = None,
 ) -> None:
+    """
+    Aynı istasyonda bir plaka hem kurumsal araçlarda hem bireysel müşterilerde
+    aynı anda tek bir aktif hesaba bağlı olabilir (çapraz çakışma engeli).
+    """
     if not plates:
         return
-    stmt = select(CreditVehicle.plate).where(
+    veh_stmt = select(CreditVehicle.plate).where(
         CreditVehicle.station_id == station_id,
         CreditVehicle.is_active.is_(True),
         CreditVehicle.plate.in_(plates),
     )
     if exclude_company_id is not None:
-        stmt = stmt.where(CreditVehicle.credit_company_id != exclude_company_id)
-    conflict = await db.scalar(stmt)
+        veh_stmt = veh_stmt.where(CreditVehicle.credit_company_id != exclude_company_id)
+    if exclude_vehicle_id is not None:
+        veh_stmt = veh_stmt.where(CreditVehicle.id != exclude_vehicle_id)
+    conflict = await db.scalar(veh_stmt)
     if conflict is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Bu plaka bu istasyonda başka bir kurumsal hesapta zaten aktif: {conflict}",
+        )
+
+    cust_stmt = select(CreditCustomer.plate).where(
+        CreditCustomer.station_id == station_id,
+        CreditCustomer.is_active.is_(True),
+        CreditCustomer.plate.in_(plates),
+    )
+    if exclude_customer_id is not None:
+        cust_stmt = cust_stmt.where(CreditCustomer.id != exclude_customer_id)
+    cust_conflict = await db.scalar(cust_stmt)
+    if cust_conflict is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Bu plaka bu istasyonda aktif bir bireysel veresiye müşterisine kayıtlı: {cust_conflict}",
         )
 
 
@@ -383,6 +418,19 @@ async def create_company(
     await _ensure_station_tax_unique(db, station_id, data.tax_number)
     await _ensure_station_active_plates_free(db, station_id, [v.plate for v in data.vehicles])
 
+    settings = get_settings()
+    now_utc = datetime.now(timezone.utc)
+    effective_limit = (
+        data.credit_limit
+        if data.credit_limit is not None
+        else settings.DEFAULT_CORPORATE_CREDIT_LIMIT
+    )
+    effective_term = (
+        data.payment_term_days
+        if data.payment_term_days is not None
+        else settings.DEFAULT_CORPORATE_PAYMENT_TERM_DAYS
+    )
+
     company = CreditCompany(
         station_id=station_id,
         name=data.name,
@@ -392,8 +440,8 @@ async def create_company(
         contact_name=data.contact_name,
         phone=data.phone,
         email=data.email,
-        credit_limit=data.credit_limit,
-        payment_term_days=data.payment_term_days,
+        credit_limit=effective_limit,
+        payment_term_days=effective_term,
         notes=data.notes,
         is_authorized=True,
         created_by=current_user.id,
@@ -420,6 +468,8 @@ async def create_company(
                 tc_hash=tc_hash,
                 phone=d.phone,
                 is_active=True,
+                kvkk_consent_at=now_utc,
+                kvkk_consent_version=settings.KVKK_CONSENT_VERSION,
             )
         )
 
@@ -447,7 +497,7 @@ async def get_company(
     """Anlaşmalı kurumsal şirket detayını (araçları ve sürücüleriyle) döndürür."""
     company = await credit_access.get_credit_company(db, current_user, company_id)
     bal = await _company_balance(db, current_user, company)
-    return _company_detail(company, bal)
+    return _company_detail(company, bal, is_manager=credit_access.is_manager(current_user))
 
 
 @router.patch("/companies/{company_id}", response_model=CreditCompanyDetail)
@@ -466,6 +516,10 @@ async def update_company(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Şirket adı boş bırakılamaz",
         )
+    if "credit_limit" in updates and updates["credit_limit"] is None:
+        updates["credit_limit"] = get_settings().DEFAULT_CORPORATE_CREDIT_LIMIT
+    if "payment_term_days" in updates and updates["payment_term_days"] is None:
+        updates["payment_term_days"] = get_settings().DEFAULT_CORPORATE_PAYMENT_TERM_DAYS
     if "tax_number" in updates:
         await _ensure_station_tax_unique(
             db,
@@ -629,19 +683,12 @@ async def update_vehicle(
             )
 
     if new_active:
-        dup_active = await db.scalar(
-            select(CreditVehicle.id).where(
-                CreditVehicle.station_id == vehicle.station_id,
-                CreditVehicle.plate == new_plate,
-                CreditVehicle.is_active.is_(True),
-                CreditVehicle.id != vehicle.id,
-            )
+        await _ensure_station_active_plates_free(
+            db,
+            vehicle.station_id,
+            [new_plate],
+            exclude_vehicle_id=vehicle.id,
         )
-        if dup_active is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Bu plaka bu istasyonda başka bir kurumsal hesapta zaten aktif: {new_plate}",
-            )
 
     for key, value in updates.items():
         setattr(vehicle, key, value)
@@ -674,6 +721,8 @@ async def add_company_driver(
     tc_hash = pii.tc_blind_index(data.tc_no)
     tc_encrypted = pii.encrypt_tc(data.tc_no)
 
+    settings = get_settings()
+    now_utc = datetime.now(timezone.utc)
     existing = await db.scalar(
         select(CreditDriver).where(
             CreditDriver.credit_company_id == company.id,
@@ -690,6 +739,9 @@ async def add_company_driver(
         existing.full_name = data.full_name
         existing.phone = data.phone
         existing.tc_encrypted = tc_encrypted
+        existing.kvkk_consent_at = now_utc
+        existing.kvkk_consent_version = settings.KVKK_CONSENT_VERSION
+        existing.anonymized_at = None
         driver = existing
     else:
         driver = CreditDriver(
@@ -699,6 +751,8 @@ async def add_company_driver(
             tc_hash=tc_hash,
             phone=data.phone,
             is_active=True,
+            kvkk_consent_at=now_utc,
+            kvkk_consent_version=settings.KVKK_CONSENT_VERSION,
         )
         db.add(driver)
 
@@ -735,6 +789,11 @@ async def update_driver(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Sürücü kaydı bulunamadı veya erişim yetkiniz yok",
+        )
+    if driver.anonymized_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="KVKK kapsamında anonimleştirilmiş sürücü kaydı güncellenemez",
         )
 
     updates = data.model_dump(exclude_unset=True)
@@ -813,8 +872,9 @@ async def verify_corporate_sale(
     )
     if body.driver_tc and {"driver_tc_mismatch", "driver_not_found"} & set(res.reasons):
         rate_limit.record_failure(current_user.id)
+    manager = credit_access.is_manager(current_user)
     active_drivers = (
-        [_driver_response(d) for d in sorted(res.company.drivers, key=lambda x: x.full_name.lower()) if d.is_active]
+        [_driver_response(d, is_manager=manager) for d in sorted(res.company.drivers, key=lambda x: x.full_name.lower()) if d.is_active]
         if res.company is not None
         else []
     )
@@ -834,7 +894,7 @@ async def verify_corporate_sale(
         ),
         vehicle=_vehicle_response(res.vehicle) if res.vehicle is not None else None,
         drivers=active_drivers,
-        matched_driver=_driver_response(res.driver) if res.driver is not None else None,
+        matched_driver=_driver_response(res.driver, is_manager=manager) if res.driver is not None else None,
     )
 
 
@@ -851,7 +911,15 @@ async def list_customers(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Kapsamdaki bireysel veresiye müşterilerini listeler (T.C. ile sorgu parametresi alınmaz)."""
+    """
+    Kapsamdaki bireysel veresiye müşterilerini listeler (T.C. ile sorgu parametresi alınmaz).
+    KVKK veri minimizasyonu: Kasiyer rolü toplu müşteri dökümü alamaz; en az 2 karakterlik
+    arama terimi girmesi zorunludur ve telefon numaraları maskelenir.
+    """
+    manager = credit_access.is_manager(current_user)
+    if not manager and len((search or "").strip()) < 2:
+        return []
+
     scoped_station = await credit_access.optional_station_filter(db, current_user, station_id)
     query = select(CreditCustomer).where(
         CreditCustomer.station_id.in_(credit_access.accessible_station_ids(current_user))
@@ -876,7 +944,6 @@ async def list_customers(
     customers = (await db.execute(query)).scalars().all()
 
     totals_map: dict[uuid.UUID, credit_ledger.AccountTotals] = {}
-    manager = credit_access.is_manager(current_user)
     if manager and customers:
         totals_map = await credit_ledger.account_totals(
             db, CreditAccountType.INDIVIDUAL, [c.id for c in customers]
@@ -892,7 +959,7 @@ async def list_customers(
             if manager
             else None
         )
-        results.append(_customer_summary(c, bal))
+        results.append(_customer_summary(c, bal, is_manager=manager))
     return results
 
 
@@ -914,9 +981,26 @@ async def lookup_customer_by_tc(
     )
     if customer is None:
         rate_limit.record_failure(current_user.id)
+        await credit_access.record_access_log(
+            db,
+            station_id=station_id,
+            user=current_user,
+            action="lookup_tc",
+            target_type="customer",
+            detail="sonuc=bulunamadi",
+        )
         return None
+    await credit_access.record_access_log(
+        db,
+        station_id=station_id,
+        user=current_user,
+        action="lookup_tc",
+        target_type="customer",
+        target_id=customer.id,
+        detail="sonuc=eslesti",
+    )
     bal = await _customer_balance(db, current_user, customer)
-    return _customer_summary(customer, bal)
+    return _customer_summary(customer, bal, is_manager=credit_access.is_manager(current_user))
 
 
 @router.post(
@@ -931,10 +1015,12 @@ async def create_customer(
 ):
     """Yeni bireysel veresiye müşterisi oluşturur (müdür veya kasiyer)."""
     credit_access.require_individual_credit_enabled()
-    if current_user.role == UserRole.CASHIER and data.credit_limit is not None:
+    if current_user.role == UserRole.CASHIER and (
+        data.credit_limit is not None or data.payment_term_days is not None
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Kasiyer bireysel müşteri için kredi limiti belirleyemez",
+            detail="Kasiyer bireysel müşteri için özel kredi limiti veya vade belirleyemez",
         )
 
     rate_limit.ensure_allowed(current_user.id)
@@ -954,6 +1040,22 @@ async def create_customer(
             detail="Bu T.C. kimlik numarasıyla kayıtlı bir müşteri zaten var",
         )
 
+    if data.plate is not None:
+        await _ensure_station_active_plates_free(db, station_id, [data.plate])
+
+    settings = get_settings()
+    now_utc = datetime.now(timezone.utc)
+    effective_limit = (
+        data.credit_limit
+        if data.credit_limit is not None
+        else settings.DEFAULT_INDIVIDUAL_CREDIT_LIMIT
+    )
+    effective_term = (
+        data.payment_term_days
+        if data.payment_term_days is not None
+        else settings.DEFAULT_INDIVIDUAL_PAYMENT_TERM_DAYS
+    )
+
     customer = CreditCustomer(
         station_id=station_id,
         full_name=data.full_name,
@@ -961,7 +1063,10 @@ async def create_customer(
         tc_hash=tc_hash,
         phone=data.phone,
         plate=data.plate,
-        credit_limit=data.credit_limit,
+        credit_limit=effective_limit,
+        payment_term_days=effective_term,
+        kvkk_consent_at=now_utc,
+        kvkk_consent_version=settings.KVKK_CONSENT_VERSION,
         notes=data.notes,
         is_active=True,
         created_by=current_user.id,
@@ -972,18 +1077,19 @@ async def create_customer(
     except IntegrityError:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Bu T.C. kimlik numarasıyla kayıtlı bir müşteri zaten var",
+            detail="Müşteri T.C. kimlik numarası veya aktif araç plakası bu istasyonda zaten kayıtlı",
         ) from None
 
     await db.refresh(customer)
+    manager = credit_access.is_manager(current_user)
     bal = (
         credit_ledger.to_balance_schema(
             credit_ledger.AccountTotals(), credit_limit=customer.credit_limit
         )
-        if credit_access.is_manager(current_user)
+        if manager
         else None
     )
-    return _customer_detail(customer, bal)
+    return _customer_detail(customer, bal, is_manager=manager)
 
 
 @router.get("/customers/{customer_id}", response_model=CreditCustomerDetail)
@@ -995,7 +1101,7 @@ async def get_customer(
     """Bireysel veresiye müşterisi detayını döndürür."""
     customer = await credit_access.get_credit_customer(db, current_user, customer_id)
     bal = await _customer_balance(db, current_user, customer)
-    return _customer_detail(customer, bal)
+    return _customer_detail(customer, bal, is_manager=credit_access.is_manager(current_user))
 
 
 @router.patch("/customers/{customer_id}", response_model=CreditCustomerDetail)
@@ -1007,6 +1113,11 @@ async def update_customer(
 ):
     """Bireysel müşteri bilgilerini ve aktiflik durumunu günceller (yalnızca yönetici)."""
     customer = await credit_access.get_credit_customer(db, current_user, customer_id, lock=True)
+    if customer.anonymized_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="KVKK kapsamında anonimleştirilmiş müşteri kaydı güncellenemez",
+        )
     updates = data.model_dump(exclude_unset=True)
 
     for required in ("full_name", "phone", "is_active"):
@@ -1016,10 +1127,177 @@ async def update_customer(
                 detail=f"{required} alanı boş bırakılamaz",
             )
 
+    if "credit_limit" in updates and updates["credit_limit"] is None:
+        updates["credit_limit"] = get_settings().DEFAULT_INDIVIDUAL_CREDIT_LIMIT
+    if "payment_term_days" in updates and updates["payment_term_days"] is None:
+        updates["payment_term_days"] = get_settings().DEFAULT_INDIVIDUAL_PAYMENT_TERM_DAYS
+
+    new_plate = updates.get("plate", customer.plate)
+    new_active = updates.get("is_active", customer.is_active)
+    if new_active and new_plate:
+        await _ensure_station_active_plates_free(
+            db,
+            customer.station_id,
+            [new_plate],
+            exclude_customer_id=customer.id,
+        )
+
     for key, value in updates.items():
         setattr(customer, key, value)
 
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Bu plaka bu istasyonda zaten aktif: {new_plate}",
+        ) from None
     await db.refresh(customer)
     bal = await _customer_balance(db, current_user, customer)
-    return _customer_detail(customer, bal)
+    return _customer_detail(customer, bal, is_manager=True)
+
+
+# ════════════════════════════════════════════════════════════════
+# KVKK UNUTULMA HAKKI (ANONİMLEŞTİRME) VE ERİŞİM GÜNLÜĞÜ
+# ════════════════════════════════════════════════════════════════
+
+
+@router.post("/customers/{customer_id}/anonymize", response_model=CreditCustomerDetail)
+async def anonymize_customer(
+    customer_id: uuid.UUID,
+    data: CreditAnonymizeRequest,
+    current_user: User = Depends(require_role(*credit_access.MANAGER_ROLES)),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    KVKK kapsamında borcu kapanmış bireysel müşterinin kişisel verilerini (T.C., ad,
+    telefon, plaka, not ve kimlik fotoğrafı) kalıcı olarak siler/anonimleştirir;
+    cari defter ve vardiya Merkle kanıtlarının finansal bütünlüğünü korur.
+    """
+    customer = await credit_access.get_credit_customer(db, current_user, customer_id, lock=True)
+    if customer.anonymized_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bu müşteri kaydı zaten KVKK kapsamında anonimleştirilmiş",
+        )
+
+    balance = await credit_ledger.account_balance(db, CreditAccountType.INDIVIDUAL, customer.id)
+    if balance > credit_ledger.ZERO:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Açık borcu bulunan müşteri kaydı anonimleştirilemez (Güncel borç: {balance:.2f} TL)",
+        )
+
+    old_photo_id = customer.id_photo_document_id
+    customer.id_photo_document_id = None
+    tc_enc, tc_idx = pii.anonymized_tc_values(f"customer:{customer.id}:{uuid.uuid4().hex}")
+    customer.full_name = f"Anonim Müşteri #{str(customer.id)[:8]}"
+    customer.tc_encrypted = tc_enc
+    customer.tc_hash = tc_idx
+    customer.phone = "-"
+    customer.plate = None
+    customer.notes = None
+    customer.is_active = False
+    customer.anonymized_at = datetime.now(timezone.utc)
+    await db.flush()
+
+    if old_photo_id is not None:
+        await credit_documents.delete_document_file(db, old_photo_id)
+
+    await credit_access.record_access_log(
+        db,
+        station_id=customer.station_id,
+        user=current_user,
+        action="anonymize_customer",
+        target_type="customer",
+        target_id=customer.id,
+        detail=data.reason,
+    )
+    await db.refresh(customer)
+    bal = await _customer_balance(db, current_user, customer)
+    return _customer_detail(customer, bal, is_manager=True)
+
+
+@router.post("/drivers/{driver_id}/anonymize", response_model=DriverResponse)
+async def anonymize_driver(
+    driver_id: uuid.UUID,
+    data: CreditAnonymizeRequest,
+    current_user: User = Depends(require_role(*credit_access.MANAGER_ROLES)),
+    db: AsyncSession = Depends(get_db),
+):
+    """KVKK kapsamında kurumsal sürücünün T.C., ad ve telefon verilerini kalıcı olarak anonimleştirir."""
+    driver = await db.scalar(
+        select(CreditDriver)
+        .join(CreditCompany, CreditDriver.credit_company_id == CreditCompany.id)
+        .where(
+            CreditDriver.id == driver_id,
+            CreditCompany.station_id.in_(credit_access.accessible_station_ids(current_user)),
+        )
+        .with_for_update(of=CreditDriver)
+    )
+    if driver is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Sürücü kaydı bulunamadı veya erişim yetkiniz yok",
+        )
+    if driver.anonymized_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bu sürücü kaydı zaten KVKK kapsamında anonimleştirilmiş",
+        )
+
+    company = await db.scalar(select(CreditCompany).where(CreditCompany.id == driver.credit_company_id))
+    assert company is not None
+    tc_enc, tc_idx = pii.anonymized_tc_values(f"driver:{driver.id}:{uuid.uuid4().hex}")
+    driver.full_name = f"Anonim Sürücü #{str(driver.id)[:8]}"
+    driver.tc_encrypted = tc_enc
+    driver.tc_hash = tc_idx
+    driver.phone = None
+    driver.is_active = False
+    driver.anonymized_at = datetime.now(timezone.utc)
+    await db.flush()
+
+    await credit_access.record_access_log(
+        db,
+        station_id=company.station_id,
+        user=current_user,
+        action="anonymize_driver",
+        target_type="driver",
+        target_id=driver.id,
+        detail=data.reason,
+    )
+    await db.refresh(driver)
+    return _driver_response(driver, is_manager=True)
+
+
+@router.get("/kvkk/access-logs", response_model=list[CreditAccessLogResponse])
+async def list_kvkk_access_logs(
+    response: Response,
+    station_id: uuid.UUID | None = Query(None),
+    action: str | None = Query(None, max_length=64),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(require_role(*credit_access.MANAGER_ROLES)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Hassas belge erişim ve KVKK/yönetişim denetim kayıtlarını listeler (yalnızca yöneticiler)."""
+    scoped_station = await credit_access.optional_station_filter(db, current_user, station_id)
+    query = select(CreditAccessLog).where(
+        CreditAccessLog.station_id.in_(credit_access.accessible_station_ids(current_user))
+    )
+    if scoped_station is not None:
+        query = query.where(CreditAccessLog.station_id == scoped_station)
+    if action:
+        query = query.where(CreditAccessLog.action == action)
+
+    response.headers["X-Total-Count"] = str(
+        await db.scalar(select(func.count()).select_from(query.subquery()))
+    )
+    rows = (
+        await db.execute(
+            query.order_by(CreditAccessLog.created_at.desc(), CreditAccessLog.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    ).scalars().all()
+    return [CreditAccessLogResponse.model_validate(r) for r in rows]

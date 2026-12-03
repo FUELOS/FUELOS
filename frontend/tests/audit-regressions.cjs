@@ -73,7 +73,7 @@ function tc() {
       const plate = '06QA'+String(Date.now()).slice(-4);
       const company = await api('POST','/veresiye/companies',{
         name:'Browser fleet '+Date.now(),vehicles:[{plate}],
-        drivers:[{full_name:'Browser driver',tc_no:driverTc}],
+        drivers:[{full_name:'Browser driver',tc_no:driverTc,kvkk_consent:true}],
       });
       await page.goto(base+'/transactions');
       await page.waitForLoadState('networkidle');
@@ -89,7 +89,7 @@ function tc() {
       assert.equal(await page.getByRole('button',{name:'Bireysel',exact:true}).count(),0);
       await page.getByPlaceholder('Örn: 06 ABC 123').fill(plate);
       await page.getByRole('button',{name:'Sorgula',exact:true}).click();
-      await page.getByPlaceholder('11 haneli T.C. no',{exact:true}).fill(driverTc);
+        await page.getByPlaceholder('11 haneli T.C. no',{exact:true}).fill(driverTc);
       const [verification] = await Promise.all([
         page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/veresiye/verify')),
         page.getByRole('button',{name:'Kimliği Doğrula',exact:true}).click(),
@@ -129,8 +129,9 @@ function tc() {
       return;
     }
 
+    const otherTc = tc();
     const other = await api('POST','/veresiye/customers',{
-      full_name:'Browser other '+Date.now(),tc_no:tc(),phone:'05000000000',
+      full_name:'Browser other '+Date.now(),tc_no:otherTc,phone:'05000000000',kvkk_consent:true,
     });
     await api('POST','/transactions',{
       shift_id:fixture.shift_id,type:'fuel',payment_method:'veresiye',amount:'300.00',
@@ -226,6 +227,8 @@ function tc() {
     await page.locator('#cust-name').fill(photoName);
     await page.locator('#cust-tc').fill(tc());
     await page.locator('#cust-phone').fill('05000000000');
+    assert.equal(await page.locator('input[type=checkbox]').last().isChecked(),false);
+    await page.locator('input[type=checkbox]').last().check();
     assert.equal(await page.locator('#cust-name').inputValue(),photoName);
     assert.equal(await page.locator('#cust-phone').inputValue(),'05000000000');
     await page.locator('#cust-id-photo').setInputFiles({name:'photo.heic',mimeType:'image/heic',buffer:Buffer.from('invalid-heic')});
@@ -250,11 +253,15 @@ function tc() {
     await page.getByRole('button',{name:'Bireysel',exact:true}).click();
     await page.getByPlaceholder('Örn. Ahmet Yılmaz veya 06ABC123...').fill(other.full_name);
     await page.getByRole('button',{name:new RegExp(other.full_name)}).click();
+    const saleButton = page.getByRole('button',{name:'Satışı Kaydet',exact:true});
+    assert.equal(await saleButton.isDisabled(),true);
+    await page.getByPlaceholder('11 haneli T.C. no',{exact:true}).fill(otherTc);
+    assert.equal(await saleButton.isDisabled(),false);
     assert.equal(await page.getByPlaceholder('850.00').inputValue(),'1000');
     assert.equal(await page.getByPlaceholder('18.80').inputValue(),'20');
     await page.getByPlaceholder('Örn: 06 ABC 123').fill('06NEW999');
     const sale = page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/transactions'));
-    await page.getByRole('button',{name:'Satışı Kaydet',exact:true}).click();
+    await saleButton.click();
     const saleResponse = await sale;assert.equal(saleResponse.status(),201);
     const body = await saleResponse.json();assert.equal(body.credit_sale.plate,'06NEW999');
     assert.equal(body.amount,'1000.00');assert.equal(body.liters,'20.000');
@@ -265,7 +272,7 @@ function tc() {
     for(let i=0;i<2;i++) companies.push(await api('POST','/veresiye/companies',{
       name:'Browser company '+i+' '+Date.now(),
       vehicles:[{plate:'06Q'+i+String(Date.now()).slice(-6)}],
-      drivers:[{full_name:'Browser driver '+i,tc_no:tc()}],
+      drivers:[{full_name:'Browser driver '+i,tc_no:tc(),kvkk_consent:true}],
     }));
     await page.goto(base+'/transactions');await page.waitForLoadState('networkidle');
     const row = page.getByText('AUDIT BROWSER UNLINKED',{exact:true}).locator('xpath=ancestor::tr');

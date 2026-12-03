@@ -182,6 +182,14 @@ async def get_sale_inclusion_proof(
             sale_time=leaf.sale_time,
             nonce=sale.commitment_nonce,
         )
+        await credit_access.record_access_log(
+            db,
+            station_id=sale.station_id,
+            user=current_user,
+            action="disclose_sale_proof",
+            target_type="credit_sale",
+            target_id=sale.id,
+        )
 
     return SaleInclusionProof(
         credit_sale_id=sale.id,

@@ -392,7 +392,7 @@ async def run_tests() -> None:
             leaf = credit_commitment.leaf_from_record(reloaded)
             assert credit_commitment.verify_sale_commitment(leaf, reloaded.commitment_nonce, reloaded.commitment)
 
-        # 6. Bireysel: pasif müşteri -> 403, TC'siz izinli (identity_verified=False), TC'li (True)
+        # 6. Bireysel: pasif müşteri engellenir; aktif müşteride T.C. zorunlu ve doğrulanır.
         r_cust_inact = await client.post(
             "/api/transactions",
             headers=cas_2_h,
@@ -404,7 +404,11 @@ async def run_tests() -> None:
                 "liters": "5.000",
                 "fuel_type": "Motorin",
                 "pump_id": pump_a["id"],
-                "credit": {"account_type": "individual", "credit_customer_id": str(cust_inactive_id)},
+                "credit": {
+                    "account_type": "individual",
+                    "credit_customer_id": str(cust_inactive_id),
+                    "customer_tc": TC_WRONG,
+                },
             },
         )
         assert r_cust_inact.status_code == 403
@@ -423,9 +427,29 @@ async def run_tests() -> None:
                 "credit": {"account_type": "individual", "credit_customer_id": str(cust_active_id)},
             },
         )
-        assert r_ind_no_tc.status_code == 201, r_ind_no_tc.text
-        assert r_ind_no_tc.json()["credit_sale"]["identity_verified"] is False
-        ind_sale_id = r_ind_no_tc.json()["credit_sale"]["id"]
+        assert r_ind_no_tc.status_code == 422, r_ind_no_tc.text
+
+        r_ind_tc = await client.post(
+            "/api/transactions",
+            headers=cas_2_h,
+            json={
+                "shift_id": sh2["id"],
+                "type": "fuel",
+                "payment_method": "veresiye",
+                "amount": "400.00",
+                "liters": "10.000",
+                "fuel_type": "Benzin 95",
+                "pump_id": pump_a["id"],
+                "credit": {
+                    "account_type": "individual",
+                    "credit_customer_id": str(cust_active_id),
+                    "customer_tc": TC_CUST,
+                },
+            },
+        )
+        assert r_ind_tc.status_code == 201, r_ind_tc.text
+        assert r_ind_tc.json()["credit_sale"]["identity_verified"] is True
+        ind_sale_id = r_ind_tc.json()["credit_sale"]["id"]
 
         # 7. Satış listeleme & kasiyer kendi kayıtlarını görme kısıtı
         r_c1_sales = await client.get("/api/veresiye/sales", headers=cas_1_h)

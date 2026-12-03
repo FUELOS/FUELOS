@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 import warnings
@@ -43,6 +44,15 @@ class Settings(BaseSettings):
     # okunamaz ve T.C. eşleştirmeleri bozulur.
     PII_ENCRYPTION_KEY: str = ""
     INDIVIDUAL_CREDIT_ENABLED: bool = True
+    # Varsayılan kredi limitleri ve vade süreleri (limitsiz/vadesiz açık hesap kalmasın)
+    DEFAULT_CORPORATE_CREDIT_LIMIT: Decimal = Decimal("50000.00")
+    DEFAULT_INDIVIDUAL_CREDIT_LIMIT: Decimal = Decimal("5000.00")
+    DEFAULT_CORPORATE_PAYMENT_TERM_DAYS: int = 30
+    DEFAULT_INDIVIDUAL_PAYMENT_TERM_DAYS: int = 30
+    # Müdürün tek başına (ikinci yönetici / SuperAdmin onayı olmadan) yapabileceği
+    # azami tekil ve 24 saatlik toplam düzeltme tutarı (TL).
+    ADJUSTMENT_APPROVAL_THRESHOLD: Decimal = Decimal("500.00")
+    KVKK_CONSENT_VERSION: str = "2026.1"
     # Yüklenen belgelerin saklandığı dizin (göreli ise backend köküne göre).
     UPLOAD_DIR: str = "uploads"
     # Tek belge için azami boyut (bayt) — varsayılan 8 MB.

@@ -152,12 +152,32 @@ def mask_tc(tc: str) -> str:
 
 def masked_tc_from_token(token: str | None) -> str:
     """Şifreli değerden maske üretir; çözülemezse tümü yıldızlı döner (istisna fırlatmaz)."""
-    if not token:
+    if not token or token == "ANONIM":
         return "*" * 11
     try:
         return mask_tc(decrypt_tc(token))
     except PIIError:
         return "*" * 11
+
+
+def anonymized_tc_values(seed: str | None = None) -> tuple[str, str]:
+    """
+    KVKK silme/anonimleştirme için gerçek T.C. verisini kalıcı olarak silen
+    ve hiçbir gerçek HMAC kör indeksle çakışmayan mezar taşı (tombstone) üretir.
+    """
+    import secrets
+    suffix = hashlib.sha256((seed or secrets.token_hex(16)).encode("utf-8")).hexdigest()[:59]
+    return "ANONIM", f"anon:{suffix}"
+
+
+def mask_phone(phone: str | None) -> str:
+    """Kasiyer görünümü için telefon numarasını maskeler (örn. 053******33)."""
+    if not phone or phone == "-":
+        return "-"
+    digits = phone.strip()
+    if len(digits) <= 5:
+        return "*" * len(digits)
+    return f"{digits[:3]}{'*' * (len(digits) - 5)}{digits[-2:]}"
 
 
 # ─────────────────────────── BELGE İÇERİĞİ ───────────────────────────
