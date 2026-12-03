@@ -10,6 +10,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { apiClient } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { formatCurrency, formatDateTime, formatNumber } from "@/lib/utils";
 import { apiErrorMessage, formatPlate, formatShortDate, toAmountNumber } from "@/lib/veresiye";
@@ -39,6 +40,7 @@ export const AccountStatementPanel: React.FC<AccountStatementPanelProps> = ({
   onBalanceChanged,
 }) => {
   const { t } = useLanguage();
+  const { user } = useAuth();
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [statement, setStatement] = useState<AccountStatement | null>(null);
@@ -134,6 +136,30 @@ export const AccountStatementPanel: React.FC<AccountStatementPanelProps> = ({
   const handleMutationSuccess = async () => {
     await loadData();
     onBalanceChanged?.();
+  };
+
+  const handleApprove = async (payment: CreditPayment) => {
+    try {
+      await apiClient.post(`/veresiye/payments/${payment.id}/approve`);
+      await handleMutationSuccess();
+    } catch (err) {
+      setError(apiErrorMessage(err, t("veresiye.error_save")));
+    }
+  };
+
+  const handleReject = async (payment: CreditPayment) => {
+    const reason = window.prompt(t("veresiye.reject_reason_prompt"));
+    if (reason === null) return;
+    if (reason.trim().length < 3) {
+      setError(t("veresiye.reject_reason_prompt"));
+      return;
+    }
+    try {
+      await apiClient.post(`/veresiye/payments/${payment.id}/reject`, { reason: reason.trim() });
+      await handleMutationSuccess();
+    } catch (err) {
+      setError(apiErrorMessage(err, t("veresiye.error_save")));
+    }
   };
 
   const periods =
@@ -525,6 +551,16 @@ export const AccountStatementPanel: React.FC<AccountStatementPanelProps> = ({
                           <span className="text-[11px] text-slate-500 dark:text-zinc-400">
                             {formatDateTime(p.payment_date)}
                           </span>
+                          {p.approval_status === "pending_approval" && (
+                            <span className="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-bold">
+                              {t("veresiye.pending_approval_badge")}
+                            </span>
+                          )}
+                          {p.approval_status === "rejected" && (
+                            <span className="px-2 py-0.5 rounded-lg bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[10px] font-bold">
+                              {t("veresiye.rejected_badge")}
+                            </span>
+                          )}
                           {isVoided && (
                             <span className="px-2 py-0.5 rounded-lg bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[10px] font-bold">
                               {t("veresiye.voided_badge")}
@@ -540,7 +576,30 @@ export const AccountStatementPanel: React.FC<AccountStatementPanelProps> = ({
                         )}
                       </div>
 
-                      {!isVoided && (
+                      {p.approval_status === "pending_approval" && !isVoided ? (
+                        <div className="flex items-center gap-2 self-start sm:self-center">
+                          {p.recorded_by === user?.user_id && (
+                            <span className="text-[10px] text-amber-700 dark:text-amber-300">
+                              {t("veresiye.self_approval_blocked")}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            disabled={p.recorded_by === user?.user_id}
+                            onClick={() => handleApprove(p)}
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 disabled:opacity-40"
+                          >
+                            {t("veresiye.approve_btn")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleReject(p)}
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40"
+                          >
+                            {t("veresiye.reject_btn")}
+                          </button>
+                        </div>
+                      ) : !isVoided ? (
                         <button
                           type="button"
                           onClick={() => {
@@ -553,7 +612,7 @@ export const AccountStatementPanel: React.FC<AccountStatementPanelProps> = ({
                           <XCircle size={13} />
                           <span>{t("veresiye.void_payment")}</span>
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   );
                 })}

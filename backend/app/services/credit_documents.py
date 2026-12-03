@@ -197,3 +197,20 @@ async def read_document(doc: CreditDocument) -> bytes:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Belge şifresi çözülemedi",
         ) from None
+
+
+async def delete_document_file(db: AsyncSession, doc_id: uuid.UUID | None) -> None:
+    """KVKK unutulma hakkı / silme kapsamında şifreli belge dosyasını ve kaydını kaldırır."""
+    if doc_id is None:
+        return
+    doc = await db.get(CreditDocument, doc_id)
+    if doc is None:
+        return
+    try:
+        storage_key = validate_storage_key(doc.storage_key)
+        target_path = resolve_upload_dir() / storage_key
+        await asyncio.to_thread(_unlink_silent, target_path)
+    except HTTPException:
+        pass
+    await db.delete(doc)
+    await db.flush()

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Camera, Eye, Loader2, ShieldCheck, UserCircle2, X } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { useLanguage } from "@/context/LanguageContext";
+import { formatDateTime } from "@/lib/utils";
 import { apiErrorMessage, formatPlate, normalizePlate } from "@/lib/veresiye";
 import { AccountStatementPanel } from "@/components/veresiye/AccountStatementPanel";
 import { DocumentViewerModal } from "@/components/veresiye/DocumentViewerModal";
@@ -32,6 +33,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const [editPhone, setEditPhone] = useState("");
   const [editPlate, setEditPlate] = useState("");
   const [editLimit, setEditLimit] = useState("");
+  const [editTermDays, setEditTermDays] = useState("");
   const [editNotes, setEditNotes] = useState("");
   const [savingInfo, setSavingInfo] = useState(false);
 
@@ -40,6 +42,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     setEditPhone(c.phone);
     setEditPlate(c.plate ?? "");
     setEditLimit(c.credit_limit !== null ? String(c.credit_limit) : "");
+    setEditTermDays(c.payment_term_days !== null ? String(c.payment_term_days) : "");
     setEditNotes(c.notes ?? "");
   };
 
@@ -89,6 +92,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
         phone: editPhone.trim(),
         plate: editPlate.trim() ? normalizePlate(editPlate) : null,
         credit_limit: editLimit.trim() ? Number(editLimit.replace(",", ".")).toFixed(2) : null,
+        payment_term_days: editTermDays.trim() ? Number(editTermDays) : null,
         notes: editNotes.trim() || null,
       });
       setCustomer(res.data);
@@ -136,6 +140,28 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     }
   };
 
+  const handleAnonymize = async () => {
+    if (!customer) return;
+    const reason = window.prompt(t("veresiye.anonymize_reason_prompt"));
+    if (reason === null) return;
+    if (reason.trim().length < 3) {
+      setError(t("veresiye.anonymize_reason_prompt"));
+      return;
+    }
+    setError(null);
+    try {
+      const res = await apiClient.post<CreditCustomerDetail>(
+        `/veresiye/customers/${customer.id}/anonymize`,
+        { reason: reason.trim() },
+      );
+      setCustomer(res.data);
+      setEditing(false);
+      onChanged();
+    } catch (err) {
+      setError(apiErrorMessage(err, t("veresiye.error_save")));
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 backdrop-blur-sm p-3 sm:p-5"
@@ -176,6 +202,11 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                         ? t("veresiye.id_photo_present")
                         : t("veresiye.id_photo_missing")}
                     </span>
+                    {customer.anonymized_at && (
+                      <span className="px-2 py-0.5 rounded-md bg-slate-200 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400 text-[10px] font-bold">
+                        {t("veresiye.anonymized_badge")}
+                      </span>
+                    )}
                   </>
                 )}
               </div>
@@ -183,6 +214,11 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 <p className="text-xs font-mono text-slate-500 dark:text-zinc-400">
                   T.C.: {customer.tc_masked} • {customer.phone}
                   {customer.plate ? ` • ${formatPlate(customer.plate)}` : ""}
+                </p>
+              )}
+              {customer?.kvkk_consent_at && (
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  KVKK: {formatDateTime(customer.kvkk_consent_at)}
                 </p>
               )}
             </div>
@@ -217,7 +253,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 <div className="rounded-2xl border border-slate-200/80 dark:border-zinc-800 p-4 bg-slate-50/60 dark:bg-zinc-900/40 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      {isManager && customer.has_id_photo && customer.id_photo_document_id && (
+                      {isManager && !customer.anonymized_at && customer.has_id_photo && customer.id_photo_document_id && (
                         <button
                           type="button"
                           onClick={() => setViewerDocId(customer.id_photo_document_id)}
@@ -228,7 +264,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                         </button>
                       )}
 
-                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-200/80 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-800 dark:text-zinc-200 text-xs font-bold cursor-pointer transition">
+                      {!customer.anonymized_at && <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-200/80 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-800 dark:text-zinc-200 text-xs font-bold cursor-pointer transition">
                         {uploadingPhoto ? (
                           <Loader2 size={14} className="animate-spin" />
                         ) : (
@@ -242,25 +278,32 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                           className="sr-only"
                           onChange={(e) => handleUploadIdPhoto(e.target.files?.[0])}
                         />
-                      </label>
+                      </label>}
                     </div>
 
                     {isManager && (
                       <div className="flex items-center gap-2">
-                        <button
+                        {!customer.anonymized_at && <button
                           type="button"
                           onClick={() => setEditing((v) => !v)}
                           className="px-3 py-1.5 rounded-xl bg-slate-200/80 dark:bg-zinc-800 text-xs font-bold text-slate-700 dark:text-zinc-200"
                         >
                           {editing ? t("veresiye.cancel") : t("veresiye.edit")}
-                        </button>
-                        <button
+                        </button>}
+                        {!customer.anonymized_at && <button
                           type="button"
                           onClick={handleToggleActive}
                           className="px-3 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-xs font-bold text-amber-800 dark:text-amber-300"
                         >
                           {customer.is_active ? t("veresiye.deactivate") : t("veresiye.activate")}
-                        </button>
+                        </button>}
+                        {!customer.anonymized_at && <button
+                          type="button"
+                          onClick={handleAnonymize}
+                          className="px-3 py-1.5 rounded-xl bg-rose-100 dark:bg-rose-950/60 text-xs font-bold text-rose-700 dark:text-rose-300"
+                        >
+                          {t("veresiye.anonymize_btn")}
+                        </button>}
                       </div>
                     )}
                   </div>
@@ -297,6 +340,16 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                         value={editLimit}
                         onChange={(e) => setEditLimit(e.target.value)}
                         placeholder={t("veresiye.credit_limit")}
+                        className="px-3 py-2 rounded-xl bg-white dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800"
+                      />
+                      <input
+                        type="number"
+                        min="1"
+                        max="365"
+                        step="1"
+                        value={editTermDays}
+                        onChange={(e) => setEditTermDays(e.target.value)}
+                        placeholder={t("veresiye.payment_term_days")}
                         className="px-3 py-2 rounded-xl bg-white dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800"
                       />
                       <textarea

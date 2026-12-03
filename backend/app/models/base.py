@@ -70,6 +70,13 @@ class CreditDocumentKind(str, enum.Enum):
     ID_PHOTO = "id_photo"  # Bireysel müşterinin kimlik fotoğrafı
 
 
+class CreditApprovalStatus(str, enum.Enum):
+    """Bakiye düzeltme kayıtlarının çift onay (maker-checker) durumu."""
+    APPROVED = "approved"
+    PENDING_APPROVAL = "pending_approval"
+    REJECTED = "rejected"
+
+
 # ─────────────────────────── MIXIN'LER ───────────────────────────
 
 

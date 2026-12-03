@@ -1,5 +1,6 @@
-"""Birim testleri: Veresiye ekstre üretimi, FIFO vade hesabı ve Istanbul dönem gruplaması."""
+"""Birim testleri: Veresiye defter, FIFO vade hesabı ve Istanbul dönem gruplaması."""
 
+import asyncio
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -10,7 +11,9 @@ from app.services.credit_ledger import (
     LedgerSaleRecord,
     build_statement,
     compute_overdue_amount,
+    account_totals,
 )
+from app.models.credit import CreditPayment
 
 
 def test_running_balance_opening_window_and_negative_adjustment():
@@ -133,6 +136,69 @@ def test_fifo_overdue_cases():
     )
     assert overdue == Decimal("500.00")
     assert compute_overdue_amount(sales, payments, payment_term_days=None) is None
+
+
+def test_pending_adjustments_do_not_change_statement_balance_or_overdue():
+    base = datetime(2026, 10, 1, 10, 0, tzinfo=timezone.utc)
+    sales = [
+        LedgerSaleRecord(id=uuid.uuid4(), sale_time=base, amount=Decimal("1000.00")),
+    ]
+    payments = [
+        LedgerPaymentRecord(
+            id=uuid.uuid4(),
+            payment_date=base + timedelta(days=5),
+            amount=Decimal("800.00"),
+            approval_status="pending_approval",
+        ),
+        LedgerPaymentRecord(
+            id=uuid.uuid4(),
+            payment_date=base + timedelta(days=6),
+            amount=Decimal("-100.00"),
+            kind=CreditEntryKind.ADJUSTMENT,
+            approval_status="pending_approval",
+        ),
+    ]
+    ref_now = base + timedelta(days=40)
+
+    statement = build_statement(
+        account_type=CreditAccountType.INDIVIDUAL,
+        account_id=uuid.uuid4(),
+        account_name="Pending test",
+        sales=sales,
+        payments=payments,
+        payment_term_days=30,
+        now=ref_now,
+    )
+
+    assert statement.balance.balance == Decimal("1000.00")
+    assert statement.balance.total_payments == Decimal("0.00")
+    assert statement.balance.total_adjustments == Decimal("0.00")
+    assert statement.balance.overdue_amount == Decimal("1000.00")
+    assert [entry.entry_type for entry in statement.entries] == ["sale"]
+
+
+def test_account_totals_query_only_counts_approved_payments():
+    class EmptyResult:
+        def all(self):
+            return []
+
+    class CaptureSession:
+        def __init__(self):
+            self.statements = []
+
+        async def execute(self, statement):
+            self.statements.append(statement)
+            return EmptyResult()
+
+    db = CaptureSession()
+    asyncio.run(account_totals(db, CreditAccountType.INDIVIDUAL, [uuid.uuid4()]))
+    payment_statement = next(
+        statement for statement in db.statements if CreditPayment.__tablename__ in str(statement)
+    )
+    compiled = payment_statement.compile()
+
+    assert "approval_status" in str(payment_statement)
+    assert "approved" in compiled.params.values()
 
 
 def test_istanbul_day_boundary_and_vehicle_breakdown():

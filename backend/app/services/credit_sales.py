@@ -34,7 +34,7 @@ _FORBIDDEN_REASONS = {
     "driver_inactive",
     "customer_inactive",
 }
-_CONFLICT_REASONS = {"credit_limit_exceeded"}
+_CONFLICT_REASONS = {"credit_limit_exceeded", "overdue_balance", "plate_ambiguous"}
 
 
 def _status_for_reasons(reasons: list[str]) -> int:
@@ -93,14 +93,21 @@ async def create_credit_sale(
                 )
             )
         elif target_company_id is None and credit.plate is not None:
-            target_company_id = await db.scalar(
-                select(CreditVehicle.credit_company_id)
-                .where(
-                    CreditVehicle.station_id == shift.station_id,
-                    CreditVehicle.plate == credit.plate,
+            plate_matches = (
+                await db.execute(
+                    select(CreditVehicle.credit_company_id, CreditVehicle.is_active).where(
+                        CreditVehicle.station_id == shift.station_id,
+                        CreditVehicle.plate == credit.plate,
+                    )
                 )
-                .order_by(CreditVehicle.is_active.desc(), CreditVehicle.updated_at.desc())
-            )
+            ).all()
+            active_cids = {row.credit_company_id for row in plate_matches if row.is_active}
+            if len(active_cids) == 1:
+                target_company_id = next(iter(active_cids))
+            elif len(active_cids) == 0:
+                all_cids = {row.credit_company_id for row in plate_matches}
+                if len(all_cids) == 1:
+                    target_company_id = next(iter(all_cids))
 
         if target_company_id is not None:
             company = await credit_access.get_credit_company(
@@ -161,10 +168,15 @@ async def create_credit_sale(
         )
         if "customer_tc_mismatch" in res.reasons:
             rate_limit.record_failure(user.id)
-        if res.reasons:
+        if res.reasons or (verify_identity and not res.identity_verified):
+            detail = (
+                credit_verification.reason_message(res.reasons)
+                if res.reasons
+                else "Müşteri T.C. kimlik doğrulaması zorunludur"
+            )
             raise HTTPException(
                 status_code=_status_for_reasons(res.reasons),
-                detail=credit_verification.reason_message(res.reasons),
+                detail=detail,
             )
         credit_customer_id = customer.id
         plate_snap = credit.plate if credit.plate is not None else customer.plate

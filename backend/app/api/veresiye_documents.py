@@ -38,12 +38,18 @@ async def upload_customer_id_photo(
     değiştirme yetkisi yalnızca yöneticilerdedir.
     """
     customer = await credit_access.get_credit_customer(db, current_user, customer_id, lock=True)
+    if customer.anonymized_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Anonimleştirilmiş müşteri kaydına kimlik fotoğrafı yüklenemez",
+        )
     if not credit_access.is_manager(current_user) and customer.id_photo_document_id is not None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Mevcut kimlik fotoğrafını yalnızca yönetici değiştirebilir",
         )
 
+    old_doc_id = customer.id_photo_document_id
     doc = await credit_documents.store_document(
         db,
         station_id=customer.station_id,
@@ -53,10 +59,22 @@ async def upload_customer_id_photo(
     )
     customer.id_photo_document_id = doc.id
     await db.flush()
+    if old_doc_id is not None and old_doc_id != doc.id:
+        await credit_documents.delete_document_file(db, old_doc_id)
+    await credit_access.record_access_log(
+        db,
+        station_id=customer.station_id,
+        user=current_user,
+        action="upload_id_photo",
+        target_type="customer",
+        target_id=customer.id,
+        detail=f"document_id={doc.id}",
+    )
     await db.refresh(customer)
 
+    manager = credit_access.is_manager(current_user)
     balance = None
-    if credit_access.is_manager(current_user):
+    if manager:
         totals_map = await credit_ledger.account_totals(
             db, CreditAccountType.INDIVIDUAL, [customer.id]
         )
@@ -68,12 +86,15 @@ async def upload_customer_id_photo(
         station_id=customer.station_id,
         full_name=customer.full_name,
         tc_masked=pii.masked_tc_from_token(customer.tc_encrypted),
-        phone=customer.phone,
+        phone=customer.phone if manager else pii.mask_phone(customer.phone),
         plate=customer.plate,
         is_active=customer.is_active,
         has_id_photo=customer.has_id_photo,
         id_photo_document_id=customer.id_photo_document_id,
         credit_limit=customer.credit_limit if balance is not None else None,
+        payment_term_days=customer.payment_term_days if balance is not None else None,
+        kvkk_consent_at=customer.kvkk_consent_at,
+        anonymized_at=customer.anonymized_at,
         notes=customer.notes,
         balance=balance,
         created_at=customer.created_at,
@@ -109,6 +130,15 @@ async def upload_sale_receipt(
     sale.receipt_document_id = doc.id
     sale.receipt_uploaded_at = datetime.now(timezone.utc)
     await db.flush()
+    await credit_access.record_access_log(
+        db,
+        station_id=sale.station_id,
+        user=current_user,
+        action="upload_receipt",
+        target_type="credit_sale",
+        target_id=sale.id,
+        detail=f"document_id={doc.id}",
+    )
     await db.refresh(sale)
     return CreditSaleResponse.model_validate(sale)
 
@@ -155,6 +185,15 @@ async def download_document(
             )
 
     content = await credit_documents.read_document(doc)
+    await credit_access.record_access_log(
+        db,
+        station_id=doc.station_id,
+        user=current_user,
+        action="view_id_photo" if doc.kind == CreditDocumentKind.ID_PHOTO.value else "view_receipt",
+        target_type="document",
+        target_id=doc.id,
+        detail=f"kind={doc.kind}",
+    )
     return Response(
         content=content,
         media_type=doc.content_type,

@@ -68,6 +68,7 @@ export interface DriverCreate {
   full_name: string;
   tc_no: string;
   phone?: string | null;
+  kvkk_consent: boolean;
 }
 
 export interface DriverUpdate {
@@ -84,6 +85,8 @@ export interface CreditDriver {
   tc_masked: string;
   phone: string | null;
   is_active: boolean;
+  kvkk_consent_at?: string | null;
+  anonymized_at?: string | null;
   created_at: string;
 }
 
@@ -147,13 +150,18 @@ export interface CreditCompanyDetail extends CreditCompanySummary {
 
 export type VerifyReason =
   | "plate_not_registered"
+  | "plate_ambiguous"
   | "vehicle_inactive"
   | "company_not_authorized"
   | "driver_required"
   | "driver_not_found"
   | "driver_inactive"
   | "driver_tc_mismatch"
-  | "credit_limit_exceeded";
+  | "credit_limit_exceeded"
+  | "overdue_balance"
+  | "customer_inactive"
+  | "customer_tc_required"
+  | "customer_tc_mismatch";
 
 export interface VerifyRequest {
   plate: string;
@@ -186,7 +194,9 @@ export interface CreditCustomerCreate {
   phone: string;
   plate?: string | null;
   credit_limit?: Money | null;
+  payment_term_days?: number | null;
   notes?: string | null;
+  kvkk_consent: boolean;
 }
 
 export interface CreditCustomerUpdate {
@@ -195,6 +205,7 @@ export interface CreditCustomerUpdate {
   plate?: string | null;
   is_active?: boolean;
   credit_limit?: Money | null;
+  payment_term_days?: number | null;
   notes?: string | null;
 }
 
@@ -209,6 +220,9 @@ export interface CreditCustomerSummary {
   has_id_photo: boolean;
   id_photo_document_id: string | null;
   credit_limit: Money | null;
+  payment_term_days?: number | null;
+  kvkk_consent_at?: string | null;
+  anonymized_at?: string | null;
   balance: AccountBalance | null;
   created_at: string;
 }
@@ -318,6 +332,8 @@ export interface CreditPaymentCreate {
   note?: string | null;
 }
 
+export type CreditApprovalStatus = "approved" | "pending_approval" | "rejected";
+
 export interface CreditPayment {
   id: string;
   station_id: string;
@@ -332,8 +348,24 @@ export interface CreditPayment {
   reference: string | null;
   note: string | null;
   recorded_by: string | null;
+  approval_status: CreditApprovalStatus;
+  approved_by?: string | null;
+  approved_at?: string | null;
   voided_at: string | null;
   void_reason: string | null;
+  created_at: string;
+}
+
+export interface CreditAccessLog {
+  id: string;
+  station_id: string;
+  user_id: string | null;
+  user_email: string | null;
+  user_role: string | null;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  detail: string | null;
   created_at: string;
 }
 

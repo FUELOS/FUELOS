@@ -23,3 +23,8 @@ fixtures with individual credit enabled, then run the browser script with
 `AUDIT_INDIVIDUAL_DISABLED=1` and `AUDIT_BACKEND_URL` set to the disabled
 backend's local URL. This checks archive collections, corporate sales and
 linking, and shift reconciliation with both account types in its history.
+
+The individual customer creation and sale flows now require explicit KVKK
+consent and a valid matching 11-digit T.C. number. The browser regression checks
+must accept the consent checkbox when creating a customer and enter the
+customer's T.C. number before submitting an individual credit sale.

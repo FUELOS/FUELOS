@@ -20,6 +20,7 @@ interface DriverDraft {
   full_name: string;
   tc_no: string;
   phone: string;
+  kvkk_consent: boolean;
 }
 
 export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
@@ -39,7 +40,7 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
   const [creditLimit, setCreditLimit] = useState("");
   const [paymentTermDays, setPaymentTermDays] = useState("");
   const [vehicles, setVehicles] = useState<VehicleDraft[]>([{ plate: "", description: "" }]);
-  const [drivers, setDrivers] = useState<DriverDraft[]>([{ full_name: "", tc_no: "", phone: "" }]);
+  const [drivers, setDrivers] = useState<DriverDraft[]>([{ full_name: "", tc_no: "", phone: "", kvkk_consent: false }]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -56,14 +57,14 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
     setCreditLimit("");
     setPaymentTermDays("");
     setVehicles([{ plate: "", description: "" }]);
-    setDrivers([{ full_name: "", tc_no: "", phone: "" }]);
+    setDrivers([{ full_name: "", tc_no: "", phone: "", kvkk_consent: false }]);
     setError(null);
   };
 
   useEffect(() => {
     if (!open) {
       // Clear T.C. inputs cleanly when closing
-      setDrivers([{ full_name: "", tc_no: "", phone: "" }]);
+      setDrivers([{ full_name: "", tc_no: "", phone: "", kvkk_consent: false }]);
       return;
     }
     resetForm();
@@ -105,10 +106,15 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
         setError(t("veresiye.driver_fields_required"));
         return;
       }
+      if (!d.kvkk_consent) {
+        setError(t("veresiye.kvkk_consent_required"));
+        return;
+      }
       validDrivers.push({
         full_name: d.full_name.trim(),
         tc_no: d.tc_no.trim(),
         phone: d.phone.trim() || undefined,
+        kvkk_consent: true,
       });
     }
 
@@ -382,7 +388,7 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() => setDrivers((prev) => [...prev, { full_name: "", tc_no: "", phone: "" }])}
+                onClick={() => setDrivers((prev) => [...prev, { full_name: "", tc_no: "", phone: "", kvkk_consent: false }])}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 text-xs font-bold"
               >
                 <Plus size={13} />
@@ -446,12 +452,26 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
                     }}
                     className="sm:col-span-3 px-3 py-2 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-slate-900 dark:text-white"
                   />
+                  <label className="sm:col-span-11 flex items-start gap-2 text-[11px] font-medium text-slate-700 dark:text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={d.kvkk_consent}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setDrivers((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, kvkk_consent: checked } : row)),
+                        );
+                      }}
+                      className="mt-0.5 accent-blue-600"
+                    />
+                    <span>{t("veresiye.kvkk_consent_label")}</span>
+                  </label>
                   <button
                     type="button"
                     aria-label={t("veresiye.remove")}
                     onClick={() =>
                       setDrivers((prev) =>
-                        prev.length === 1 ? [{ full_name: "", tc_no: "", phone: "" }] : prev.filter((_, i) => i !== idx),
+                        prev.length === 1 ? [{ full_name: "", tc_no: "", phone: "", kvkk_consent: false }] : prev.filter((_, i) => i !== idx),
                       )
                     }
                     className="sm:col-span-1 p-2 rounded-lg text-slate-400 hover:text-rose-600 justify-self-end"

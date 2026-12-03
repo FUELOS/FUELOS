@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import uuid
 from typing import Annotated
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
@@ -14,6 +14,7 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_current_user, require_role
+from app.config import get_settings
 from app.database import get_db
 from app.models.base import CreditAccountType, CreditEntryKind, PaymentMethod, UserRole
 from app.models.credit import CreditCompany, CreditCustomer, CreditPayment, CreditSale
@@ -21,6 +22,7 @@ from app.models.transaction import Transaction
 from app.models.user import User
 from app.schemas.credit import (
     AccountStatement,
+    CreditAdjustmentReject,
     CreditPaymentCreate,
     CreditPaymentResponse,
     CreditPaymentVoid,
@@ -216,9 +218,13 @@ async def create_credit_payment(
             detail="Tahsilat tarihi gelecekte olamaz",
         )
 
+    # The account stays locked through commit so concurrent collections/adjustments see the updated balance.
+    balance = await credit_ledger.account_balance(db, data.account_type, account.id)
+    approval_status = "approved"
+    approved_by: uuid.UUID | None = current_user.id
+    approved_at: datetime | None = now_utc
+
     if data.kind == CreditEntryKind.PAYMENT:
-        # The account stays locked through commit so concurrent collections see the updated balance.
-        balance = await credit_ledger.account_balance(db, data.account_type, account.id)
         if balance <= credit_ledger.ZERO:
             raise HTTPException(status_code=409, detail="Bu hesabın tahsil edilecek borcu yok.")
         if data.amount > balance:
@@ -226,6 +232,40 @@ async def create_credit_payment(
                 status_code=409,
                 detail=f"Tahsilat tutarı güncel borcu aşamaz. Güncel borç: {balance:.2f} TL.",
             )
+    else:
+        # Borç azaltan (pozitif) düzeltme de güncel borcu aşıp hesabı eksiye düşüremez.
+        if data.amount > credit_ledger.ZERO:
+            if balance <= credit_ledger.ZERO:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Bu hesabın borcu bulunmadığından borç azaltıcı düzeltme yapılamaz.",
+                )
+            if data.amount > balance:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Borç azaltan düzeltme tutarı güncel borcu aşamaz. Güncel borç: {balance:.2f} TL.",
+                )
+
+        # Çift onay (Maker-Checker): İstasyon müdürünün tekil veya son 24 saatteki
+        # toplam düzeltmesi eşiği aşıyorsa kayıt onay bekleyen duruma alınır.
+        threshold = get_settings().ADJUSTMENT_APPROVAL_THRESHOLD
+        if current_user.role == UserRole.STATION_MANAGER:
+            since_24h = now_utc - timedelta(hours=24)
+            recent_raw = await db.scalar(
+                select(func.coalesce(func.sum(func.abs(CreditPayment.amount)), 0)).where(
+                    CreditPayment.station_id == account.station_id,
+                    CreditPayment.kind == CreditEntryKind.ADJUSTMENT.value,
+                    CreditPayment.recorded_by == current_user.id,
+                    CreditPayment.voided_at.is_(None),
+                    CreditPayment.approval_status == "approved",
+                    CreditPayment.created_at >= since_24h,
+                )
+            )
+            recent_sum = Decimal(str(recent_raw or 0))
+            if abs(data.amount) > threshold or (recent_sum + abs(data.amount)) > threshold:
+                approval_status = "pending_approval"
+                approved_by = None
+                approved_at = None
 
     payment = CreditPayment(
         station_id=account.station_id,
@@ -239,10 +279,153 @@ async def create_credit_payment(
         reference=data.reference,
         note=data.note,
         recorded_by=current_user.id,
+        approval_status=approval_status,
+        approved_by=approved_by,
+        approved_at=approved_at,
     )
     db.add(payment)
     await db.flush()
     finish_request(db, pending, payment.id)
+    if data.kind == CreditEntryKind.ADJUSTMENT:
+        await credit_access.record_access_log(
+            db,
+            station_id=account.station_id,
+            user=current_user,
+            action="request_adjustment" if approval_status == "pending_approval" else "create_adjustment",
+            target_type="credit_payment",
+            target_id=payment.id,
+            detail=f"amount={data.amount}; status={approval_status}",
+        )
+
+    reloaded = (
+        await db.execute(
+            select(CreditPayment)
+            .where(CreditPayment.id == payment.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    return CreditPaymentResponse.model_validate(reloaded)
+
+
+@router.post("/payments/{payment_id}/approve", response_model=CreditPaymentResponse)
+async def approve_credit_adjustment(
+    payment_id: uuid.UUID,
+    current_user: User = Depends(require_role(*credit_access.MANAGER_ROLES)),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Onay bekleyen düzeltme (adjustment) kaydını çift onay (maker-checker) ilkesiyle
+    onaylar. Kaydı oluşturan kullanıcı kendi düzeltmesini onaylayamaz.
+    """
+    payment = await db.scalar(
+        select(CreditPayment)
+        .where(
+            CreditPayment.id == payment_id,
+            CreditPayment.station_id.in_(credit_access.accessible_station_ids(current_user)),
+        )
+        .with_for_update(of=CreditPayment)
+    )
+    if payment is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Düzeltme kaydı bulunamadı veya erişim yetkiniz yok",
+        )
+    if payment.voided_at is not None or payment.approval_status != "pending_approval":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Yalnızca onay bekleyen ve iptal edilmemiş düzeltme kayıtları onaylanabilir",
+        )
+    if payment.recorded_by == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Kendi oluşturduğunuz düzeltme kaydını onaylayamazsınız (ikinci yönetici / SuperAdmin onayı gereklidir)",
+        )
+
+    if payment.account_type == CreditAccountType.CORPORATE.value:
+        assert payment.credit_company_id is not None
+        account = await credit_access.get_credit_company(
+            db, current_user, payment.credit_company_id, lock=True
+        )
+    else:
+        assert payment.credit_customer_id is not None
+        account = await credit_access.get_credit_customer(
+            db, current_user, payment.credit_customer_id, lock=True
+        )
+
+    balance = await credit_ledger.account_balance(db, payment.account_type, account.id)
+    if payment.amount > credit_ledger.ZERO and payment.amount > balance:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Onay anında güncel borç ({balance:.2f} TL) düzeltme tutarının altında kaldığı için onaylanamaz",
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    payment.approval_status = "approved"
+    payment.approved_by = current_user.id
+    payment.approved_at = now_utc
+    await db.flush()
+    await credit_access.record_access_log(
+        db,
+        station_id=payment.station_id,
+        user=current_user,
+        action="approve_adjustment",
+        target_type="credit_payment",
+        target_id=payment.id,
+        detail=f"amount={payment.amount}",
+    )
+
+    reloaded = (
+        await db.execute(
+            select(CreditPayment)
+            .where(CreditPayment.id == payment.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    return CreditPaymentResponse.model_validate(reloaded)
+
+
+@router.post("/payments/{payment_id}/reject", response_model=CreditPaymentResponse)
+async def reject_credit_adjustment(
+    payment_id: uuid.UUID,
+    data: CreditAdjustmentReject,
+    current_user: User = Depends(require_role(*credit_access.MANAGER_ROLES)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Onay bekleyen düzeltme kaydını gerekçesiyle reddeder ve geçersiz kılar."""
+    payment = await db.scalar(
+        select(CreditPayment)
+        .where(
+            CreditPayment.id == payment_id,
+            CreditPayment.station_id.in_(credit_access.accessible_station_ids(current_user)),
+        )
+        .with_for_update(of=CreditPayment)
+    )
+    if payment is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Düzeltme kaydı bulunamadı veya erişim yetkiniz yok",
+        )
+    if payment.voided_at is not None or payment.approval_status != "pending_approval":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Yalnızca onay bekleyen düzeltme kayıtları reddedilebilir",
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    payment.approval_status = "rejected"
+    payment.voided_at = now_utc
+    payment.voided_by = current_user.id
+    payment.void_reason = data.reason
+    await db.flush()
+    await credit_access.record_access_log(
+        db,
+        station_id=payment.station_id,
+        user=current_user,
+        action="reject_adjustment",
+        target_type="credit_payment",
+        target_id=payment.id,
+        detail=data.reason,
+    )
 
     reloaded = (
         await db.execute(
@@ -264,6 +447,7 @@ async def list_credit_payments(
     date_from: date | None = Query(None),
     date_to: date | None = Query(None),
     include_void: bool = Query(False),
+    approval_status: str | None = Query(None),
     limit: int = Query(200, ge=1, le=500),
     offset: int = Query(0, ge=0),
     current_user: User = Depends(require_role(*credit_access.MANAGER_ROLES)),
@@ -282,6 +466,8 @@ async def list_credit_payments(
         query = query.where(CreditPayment.credit_company_id == credit_company_id)
     if credit_customer_id is not None:
         query = query.where(CreditPayment.credit_customer_id == credit_customer_id)
+    if approval_status is not None:
+        query = query.where(CreditPayment.approval_status == approval_status)
     if not include_void:
         query = query.where(CreditPayment.voided_at.is_(None))
 
@@ -382,7 +568,7 @@ async def get_customer_statement(
         account_id=customer.id,
         account_name=customer.full_name,
         credit_limit=customer.credit_limit,
-        payment_term_days=None,
+        payment_term_days=customer.payment_term_days,
         date_from=date_from,
         date_to=date_to,
     )

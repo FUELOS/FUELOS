@@ -25,6 +25,7 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
   const [plate, setPlate] = useState("");
   const [creditLimit, setCreditLimit] = useState("");
   const [notes, setNotes] = useState("");
+  const [kvkkConsent, setKvkkConsent] = useState(false);
   const [idPhotoFile, setIdPhotoFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -40,6 +41,7 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
     setPlate("");
     setCreditLimit("");
     setNotes("");
+    setKvkkConsent(false);
     setIdPhotoFile(null);
     setPreviewUrl(null);
     setError(null);
@@ -84,24 +86,29 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
       setError(t("veresiye.tc_invalid"));
       return;
     }
+    if (!kvkkConsent) {
+      setError(t("veresiye.kvkk_consent_required"));
+      return;
+    }
 
     setSaving(true);
     try {
       let customer = createdCustomer;
       if (!customer) {
-      const res = await apiClient.post<CreditCustomerDetail>("/veresiye/customers", {
-        full_name: fullName.trim(),
-        tc_no: tcNo.trim(),
-        phone: phone.trim(),
-        plate: plate.trim() ? normalizePlate(plate) : undefined,
-        ...(isManager && creditLimit.trim()
-          ? { credit_limit: Number(creditLimit.replace(",", ".")).toFixed(2) }
-          : {}),
-        notes: notes.trim() || undefined,
-      });
+        const res = await apiClient.post<CreditCustomerDetail>("/veresiye/customers", {
+          full_name: fullName.trim(),
+          tc_no: tcNo.trim(),
+          phone: phone.trim(),
+          plate: plate.trim() ? normalizePlate(plate) : undefined,
+          ...(isManager && creditLimit.trim()
+            ? { credit_limit: Number(creditLimit.replace(",", ".")).toFixed(2) }
+            : {}),
+          notes: notes.trim() || undefined,
+          kvkk_consent: true,
+        });
 
-      customer = res.data;
-      setCreatedCustomer(customer);
+        customer = res.data;
+        setCreatedCustomer(customer);
       }
       if (idPhotoFile) {
         try {
@@ -254,6 +261,9 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
               />
             </div>
           )}
+          <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+            {t("veresiye.customer_default_terms_hint")}
+          </p>
 
           <div>
             <label htmlFor="cust-id-photo" className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
@@ -292,6 +302,17 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
             />
           </div>
 
+          <label className="flex items-start gap-2.5 text-xs font-medium text-slate-700 dark:text-zinc-300">
+            <input
+              type="checkbox"
+              checked={kvkkConsent}
+              disabled={saving || Boolean(createdCustomer)}
+              onChange={(e) => setKvkkConsent(e.target.checked)}
+              className="mt-0.5 accent-blue-600"
+            />
+            <span>{t("veresiye.kvkk_consent_label")}</span>
+          </label>
+
           {error && (
             <div className="px-3.5 py-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-xs font-semibold text-rose-700 dark:text-rose-300">
               {error}
@@ -311,7 +332,7 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
           </button>
           <button
             type="submit"
-            disabled={saving || !fullName.trim() || !phone.trim()}
+            disabled={saving || !fullName.trim() || !phone.trim() || !kvkkConsent}
             className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition"
           >
             {saving && <Loader2 size={14} className="animate-spin" />}

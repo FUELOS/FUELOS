@@ -117,7 +117,12 @@ async def run_tests() -> None:
                 "credit_limit": "50000.00",
                 "payment_term_days": 30,
                 "vehicles": [{"plate": "06 abc 123", "description": "Çekici"}],
-                "drivers": [{"full_name": "Ahmet Sürücü", "tc_no": RAW_TC_1, "phone": "05551112233"}],
+                "drivers": [{
+                    "full_name": "Ahmet Sürücü",
+                    "tc_no": RAW_TC_1,
+                    "phone": "05551112233",
+                    "kvkk_consent": True,
+                }],
             },
         )
         assert r_comp.status_code == 201, r_comp.text
@@ -265,14 +270,26 @@ async def run_tests() -> None:
         r_cas_lim = await client.post(
             "/api/veresiye/customers",
             headers=cas_a_h,
-            json={"full_name": "Limitli Müşteri", "tc_no": RAW_TC_CUST, "phone": "05321112233", "credit_limit": "1000.00"},
+            json={
+                "full_name": "Limitli Müşteri",
+                "tc_no": RAW_TC_CUST,
+                "phone": "05321112233",
+                "credit_limit": "1000.00",
+                "kvkk_consent": True,
+            },
         )
         assert r_cas_lim.status_code == 403
 
         r_cust = await client.post(
             "/api/veresiye/customers",
             headers=cas_a_h,
-            json={"full_name": "Ayşe Müşteri", "tc_no": RAW_TC_CUST, "phone": "05321112233", "plate": "06 bir 01"},
+            json={
+                "full_name": "Ayşe Müşteri",
+                "tc_no": RAW_TC_CUST,
+                "phone": "05321112233",
+                "plate": "06 bir 01",
+                "kvkk_consent": True,
+            },
         )
         assert r_cust.status_code == 201, r_cust.text
         cust = r_cust.json()
@@ -284,7 +301,12 @@ async def run_tests() -> None:
         r_cust_dup = await client.post(
             "/api/veresiye/customers",
             headers=mgr_a_h,
-            json={"full_name": "Tekrar", "tc_no": RAW_TC_CUST, "phone": "05321112234"},
+            json={
+                "full_name": "Tekrar",
+                "tc_no": RAW_TC_CUST,
+                "phone": "05321112234",
+                "kvkk_consent": True,
+            },
         )
         assert r_cust_dup.status_code == 409
 

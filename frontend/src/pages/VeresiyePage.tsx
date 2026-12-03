@@ -7,20 +7,28 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   UserCircle2,
   Wallet,
 } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, formatDateTime } from "@/lib/utils";
 import { apiErrorMessage, formatPlate, toAmountNumber } from "@/lib/veresiye";
 import { CompanyDetailModal } from "@/components/veresiye/CompanyDetailModal";
 import { CreateCompanyModal } from "@/components/veresiye/CreateCompanyModal";
 import { CreateCustomerModal } from "@/components/veresiye/CreateCustomerModal";
 import { CustomerDetailModal } from "@/components/veresiye/CustomerDetailModal";
 import { PendingReceiptsPanel } from "@/components/veresiye/PendingReceiptsPanel";
-import type { CreditCompanySummary, CreditCustomerSummary, CreditSale, CreditOverview } from "@/types/veresiye";
+import type {
+  CreditAccessLog,
+  CreditCompanySummary,
+  CreditCustomerSummary,
+  CreditOverview,
+  CreditPayment,
+  CreditSale,
+} from "@/types/veresiye";
 
 export const VeresiyePage: React.FC = () => {
   const { user } = useAuth();
@@ -30,7 +38,7 @@ export const VeresiyePage: React.FC = () => {
   const isCashier = user?.role === "cashier";
   const individualCreditEnabled = user?.individual_credit_enabled ?? true;
 
-  const [activeTab, setActiveTab] = useState<"corporate" | "individual">("corporate");
+  const [activeTab, setActiveTab] = useState<"corporate" | "individual" | "approvals" | "kvkk_logs">("corporate");
   const [companySearch, setCompanySearch] = useState("");
   const [customerSearch, setCustomerSearch] = useState("");
   const [debouncedCompanySearch, setDebouncedCompanySearch] = useState("");
@@ -41,6 +49,9 @@ export const VeresiyePage: React.FC = () => {
   const [missingReceipts, setMissingReceipts] = useState<CreditSale[]>([]);
   const [missingTotal, setMissingTotal] = useState(0);
   const [overview, setOverview] = useState<CreditOverview | null>(null);
+  const [pendingApprovals, setPendingApprovals] = useState<CreditPayment[]>([]);
+  const [accessLogs, setAccessLogs] = useState<CreditAccessLog[]>([]);
+  const [loadingGovernance, setLoadingGovernance] = useState(false);
   const [loadingCompanies, setLoadingCompanies] = useState(true);
   const [loadingCustomers, setLoadingCustomers] = useState(true);
   const [loadingMissing, setLoadingMissing] = useState(true);
@@ -119,6 +130,64 @@ export const VeresiyePage: React.FC = () => {
   }, [isManager, t]);
 
   useEffect(() => { fetchOverview(); }, [fetchOverview]);
+
+  const fetchPendingApprovals = useCallback(async () => {
+    setLoadingGovernance(true);
+    try {
+      const res = await apiClient.get<CreditPayment[]>("/veresiye/payments", {
+        params: { approval_status: "pending_approval", limit: 200 },
+      });
+      setPendingApprovals(res.data);
+    } catch (err) {
+      setError(apiErrorMessage(err, t("veresiye.error_load")));
+    } finally {
+      setLoadingGovernance(false);
+    }
+  }, [t]);
+
+  const fetchAccessLogs = useCallback(async () => {
+    setLoadingGovernance(true);
+    try {
+      const res = await apiClient.get<CreditAccessLog[]>("/veresiye/kvkk/access-logs", {
+        params: { limit: 200 },
+      });
+      setAccessLogs(res.data);
+    } catch (err) {
+      setError(apiErrorMessage(err, t("veresiye.error_load")));
+    } finally {
+      setLoadingGovernance(false);
+    }
+  }, [t]);
+
+  useEffect(() => {
+    if (activeTab === "approvals" && isManager) fetchPendingApprovals();
+    if (activeTab === "kvkk_logs" && isManager) fetchAccessLogs();
+  }, [activeTab, fetchAccessLogs, fetchPendingApprovals, isManager]);
+
+  const handleApproval = async (payment: CreditPayment, approve: boolean) => {
+    if (!approve) {
+      const reason = window.prompt(t("veresiye.reject_reason_prompt"));
+      if (reason === null) return;
+      if (reason.trim().length < 3) {
+        setError(t("veresiye.reject_reason_prompt"));
+        return;
+      }
+      try {
+        await apiClient.post(`/veresiye/payments/${payment.id}/reject`, { reason: reason.trim() });
+        await fetchPendingApprovals();
+      } catch (err) {
+        setError(apiErrorMessage(err, t("veresiye.error_save")));
+      }
+      return;
+    }
+    try {
+      await apiClient.post(`/veresiye/payments/${payment.id}/approve`);
+      await fetchPendingApprovals();
+      fetchOverview();
+    } catch (err) {
+      setError(apiErrorMessage(err, t("veresiye.error_save")));
+    }
+  };
 
   useEffect(() => {
     fetchCompanies();
@@ -290,9 +359,37 @@ export const VeresiyePage: React.FC = () => {
               <UserCircle2 size={14} />
               <span>{t(individualCreditEnabled ? "veresiye.tab_individual" : "veresiye.tab_individual_archive")}</span>
             </button>
+            {isManager && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("approvals")}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black transition ${
+                    activeTab === "approvals"
+                      ? "bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-sm"
+                      : "text-slate-500 dark:text-zinc-400"
+                  }`}
+                >
+                  <ShieldCheck size={14} />
+                  <span>{t("veresiye.tab_approvals")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("kvkk_logs")}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black transition ${
+                    activeTab === "kvkk_logs"
+                      ? "bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-sm"
+                      : "text-slate-500 dark:text-zinc-400"
+                  }`}
+                >
+                  <ShieldCheck size={14} />
+                  <span>{t("veresiye.tab_kvkk_logs")}</span>
+                </button>
+              </>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          {(activeTab === "corporate" || activeTab === "individual") && <div className="flex flex-wrap items-center gap-2.5">
             <div className="relative flex-1 sm:w-72">
               <Search
                 size={15}
@@ -341,8 +438,85 @@ export const VeresiyePage: React.FC = () => {
                 <span>{t("veresiye.new_customer")}</span>
               </button>
             )}
-          </div>
+          </div>}
         </div>
+
+        {activeTab === "approvals" && isManager && (
+          <div className="space-y-3">
+            {loadingGovernance ? (
+              <p className="py-8 text-center text-xs text-slate-500">{t("veresiye.loading")}</p>
+            ) : pendingApprovals.length === 0 ? (
+              <p className="py-8 text-center text-xs text-slate-500">{t("veresiye.approvals_empty")}</p>
+            ) : pendingApprovals.map((payment) => {
+              const isMaker = payment.recorded_by === user?.user_id;
+              return (
+                <div key={payment.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/20">
+                  <div className="space-y-1 text-xs">
+                    <div className="font-black text-slate-900 dark:text-white">
+                      {payment.account_name ?? payment.account_type} · {formatCurrency(payment.amount)}
+                    </div>
+                    <div className="text-slate-500 dark:text-zinc-400">
+                      {payment.note ?? ""} · {formatDateTime(payment.payment_date)}
+                    </div>
+                    {isMaker && <div className="text-amber-700 dark:text-amber-300">{t("veresiye.self_approval_blocked")}</div>}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isMaker}
+                      onClick={() => handleApproval(payment, true)}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold disabled:opacity-40"
+                    >
+                      {t("veresiye.approve_btn")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleApproval(payment, false)}
+                      className="px-3 py-1.5 rounded-xl bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 text-xs font-bold"
+                    >
+                      {t("veresiye.reject_btn")}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {activeTab === "kvkk_logs" && isManager && (
+          <div className="space-y-3">
+            {loadingGovernance ? (
+              <p className="py-8 text-center text-xs text-slate-500">{t("veresiye.loading")}</p>
+            ) : accessLogs.length === 0 ? (
+              <p className="py-8 text-center text-xs text-slate-500">{t("veresiye.kvkk_logs_empty")}</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="text-[11px] text-slate-500 dark:text-zinc-400 border-b border-slate-100 dark:border-zinc-800">
+                    <tr>
+                      <th className="py-2 pr-3">{t("veresiye.payment_date")}</th>
+                      <th className="py-2 pr-3">{t("veresiye.access_log_user")}</th>
+                      <th className="py-2 pr-3">{t("veresiye.access_log_action")}</th>
+                      <th className="py-2 pr-3">{t("veresiye.access_log_target")}</th>
+                      <th className="py-2">{t("veresiye.access_log_detail")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {accessLogs.map((log) => (
+                      <tr key={log.id} className="border-b border-slate-100 dark:border-zinc-800">
+                        <td className="py-2 pr-3 whitespace-nowrap">{formatDateTime(log.created_at)}</td>
+                        <td className="py-2 pr-3">{log.user_email ?? "—"}{log.user_role ? ` (${log.user_role})` : ""}</td>
+                        <td className="py-2 pr-3">{log.action}</td>
+                        <td className="py-2 pr-3">{log.target_type}</td>
+                        <td className="py-2">{log.detail ?? "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Corporate Table */}
         {activeTab === "corporate" && (

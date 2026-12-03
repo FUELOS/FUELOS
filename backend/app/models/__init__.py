@@ -7,6 +7,7 @@ Alembic ve diğer modüller bu dosyayı import ederek tüm tablolara erişir.
 from app.models.base import (
     CollectionMethod,
     CreditAccountType,
+    CreditApprovalStatus,
     CreditDocumentKind,
     CreditEntryKind,
     PaymentMethod,
@@ -23,6 +24,7 @@ from app.models.pump import Pump
 from app.models.financial_request import FinancialRequest
 from app.models.zk_preview_handoff import ZKPreviewHandoff
 from app.models.credit import (
+    CreditAccessLog,
     CreditCompany,
     CreditCustomer,
     CreditDocument,
@@ -49,12 +51,14 @@ __all__ = [
     "CreditDocument",
     "CreditSale",
     "CreditPayment",
+    "CreditAccessLog",
     # Enum'lar
     "UserRole",
     "ShiftStatus",
     "TransactionType",
     "PaymentMethod",
     "CreditAccountType",
+    "CreditApprovalStatus",
     "CollectionMethod",
     "CreditEntryKind",
     "CreditDocumentKind",

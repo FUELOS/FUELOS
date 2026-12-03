@@ -60,6 +60,7 @@ export const CompanyDetailModal: React.FC<CompanyDetailModalProps> = ({
   const [newDriverName, setNewDriverName] = useState("");
   const [newDriverTc, setNewDriverTc] = useState("");
   const [newDriverPhone, setNewDriverPhone] = useState("");
+  const [newDriverKvkkConsent, setNewDriverKvkkConsent] = useState(false);
   const [addingDriver, setAddingDriver] = useState(false);
 
   const hydrateEdit = (c: CreditCompanyDetail) => {
@@ -103,6 +104,7 @@ export const CompanyDetailModal: React.FC<CompanyDetailModalProps> = ({
     setNewDriverName("");
     setNewDriverTc("");
     setNewDriverPhone("");
+    setNewDriverKvkkConsent(false);
     loadDetail();
   }, [companyId, loadDetail]);
 
@@ -208,6 +210,10 @@ export const CompanyDetailModal: React.FC<CompanyDetailModalProps> = ({
       setError(t("veresiye.driver_fields_required"));
       return;
     }
+    if (!newDriverKvkkConsent) {
+      setError(t("veresiye.kvkk_consent_required"));
+      return;
+    }
     setAddingDriver(true);
     setError(null);
     try {
@@ -215,10 +221,12 @@ export const CompanyDetailModal: React.FC<CompanyDetailModalProps> = ({
         full_name: newDriverName.trim(),
         tc_no: newDriverTc.trim(),
         phone: newDriverPhone.trim() || undefined,
+        kvkk_consent: true,
       });
       setNewDriverName("");
       setNewDriverTc("");
       setNewDriverPhone("");
+      setNewDriverKvkkConsent(false);
       await loadDetail();
       onChanged();
     } catch (err) {
@@ -234,6 +242,23 @@ export const CompanyDetailModal: React.FC<CompanyDetailModalProps> = ({
       await apiClient.patch<CreditDriver>(`/veresiye/drivers/${d.id}`, {
         is_active: !d.is_active,
       });
+      await loadDetail();
+      onChanged();
+    } catch (err) {
+      setError(apiErrorMessage(err, t("veresiye.error_save")));
+    }
+  };
+
+  const handleAnonymizeDriver = async (d: CreditDriver) => {
+    const reason = window.prompt(t("veresiye.anonymize_reason_prompt"));
+    if (reason === null) return;
+    if (reason.trim().length < 3) {
+      setError(t("veresiye.anonymize_reason_prompt"));
+      return;
+    }
+    setError(null);
+    try {
+      await apiClient.post(`/veresiye/drivers/${d.id}/anonymize`, { reason: reason.trim() });
       await loadDetail();
       onChanged();
     } catch (err) {
@@ -703,9 +728,18 @@ export const CompanyDetailModal: React.FC<CompanyDetailModalProps> = ({
                           onChange={(e) => setNewDriverPhone(e.target.value)}
                           className="sm:col-span-2 px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs"
                         />
+                        <label className="sm:col-span-10 flex items-start gap-2 text-[11px] font-medium text-slate-700 dark:text-zinc-300">
+                          <input
+                            type="checkbox"
+                            checked={newDriverKvkkConsent}
+                            onChange={(e) => setNewDriverKvkkConsent(e.target.checked)}
+                            className="mt-0.5 accent-blue-600"
+                          />
+                          <span>{t("veresiye.kvkk_consent_label")}</span>
+                        </label>
                         <button
                           type="submit"
-                          disabled={addingDriver || !newDriverName.trim() || !isValidTc(newDriverTc)}
+                          disabled={addingDriver || !newDriverName.trim() || !isValidTc(newDriverTc) || !newDriverKvkkConsent}
                           className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold"
                         >
                           <Plus size={13} />
@@ -727,6 +761,11 @@ export const CompanyDetailModal: React.FC<CompanyDetailModalProps> = ({
                             <div className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
                               {d.tc_masked} {d.phone ? `• ${d.phone}` : ""}
                             </div>
+                            {d.anonymized_at && (
+                              <span className="mt-1 inline-flex px-2 py-0.5 rounded-md bg-slate-200 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400 text-[10px] font-bold">
+                                {t("veresiye.anonymized_badge")}
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             <span
@@ -738,13 +777,22 @@ export const CompanyDetailModal: React.FC<CompanyDetailModalProps> = ({
                             >
                               {d.is_active ? t("veresiye.active") : t("veresiye.inactive")}
                             </span>
-                            {isManager && (
+                            {isManager && !d.anonymized_at && (
                               <button
                                 type="button"
                                 onClick={() => handleToggleDriver(d)}
                                 className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline"
                               >
                                 {d.is_active ? t("veresiye.deactivate") : t("veresiye.activate")}
+                              </button>
+                            )}
+                            {isManager && !d.anonymized_at && (
+                              <button
+                                type="button"
+                                onClick={() => handleAnonymizeDriver(d)}
+                                className="text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline"
+                              >
+                                {t("veresiye.anonymize_btn")}
                               </button>
                             )}
                           </div>

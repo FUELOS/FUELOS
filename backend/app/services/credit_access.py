@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 
 from app.models.base import UserRole
-from app.models.credit import CreditCompany, CreditCustomer, CreditSale
+from app.models.credit import CreditAccessLog, CreditCompany, CreditCustomer, CreditSale
 from app.models.station import Station
 from app.models.user import User
 
@@ -157,3 +157,29 @@ async def get_credit_sale(
             detail="Veresiye satış kaydı bulunamadı veya erişim yetkiniz yok",
         )
     return sale
+
+
+async def record_access_log(
+    db: AsyncSession,
+    *,
+    station_id: uuid.UUID,
+    user: User,
+    action: str,
+    target_type: str,
+    target_id: uuid.UUID | None = None,
+    detail: str | None = None,
+) -> CreditAccessLog:
+    """KVKK ve finansal yönetişim işlemleri için değiştirilemez denetim kaydı ekler."""
+    log = CreditAccessLog(
+        station_id=station_id,
+        user_id=user.id,
+        user_email=user.email,
+        user_role=str(getattr(user.role, "value", user.role)),
+        action=action,
+        target_type=target_type,
+        target_id=target_id,
+        detail=(detail[:500] if detail else None),
+    )
+    db.add(log)
+    await db.flush()
+    return log
