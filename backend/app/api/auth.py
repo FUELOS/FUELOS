@@ -8,10 +8,10 @@ import smtplib
 import uuid
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from jose import JWTError, jwt
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.security import (
@@ -23,7 +23,7 @@ from app.auth.security import (
 )
 from app.config import get_settings
 from app.database import get_db
-from app.models.user import User
+from app.models.user import User, normalize_email, normalized_email_expression
 from app.auth.dependencies import get_current_user
 from app.schemas.auth import (
     LoginRequest,
@@ -31,16 +31,20 @@ from app.schemas.auth import (
     PasswordResetRequest,
     TokenResponse,
 )
+from app.services.login_rate_limit import release_attempt, reserve_attempt
 from app.services.mailer import send_password_reset_email
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 logger = logging.getLogger(__name__)
 settings = get_settings()
+# A fixed bcrypt hash lets unknown accounts take the same verification path.
+_DUMMY_PASSWORD_HASH = "$2b$12$L1w7QYEa/V1PfpPTv43m/uheJVK3JIpy3n8kxHIIXIKzBGdO/N2bO"
 
 
 @router.post("/login", response_model=TokenResponse)
 async def login(
     request: LoginRequest,
+    http_request: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -51,14 +55,17 @@ async def login(
     - Şifre doğru olmalı
     - Kullanıcı hesabı aktif olmalı
     """
-    # 1. Kullanıcıyı e-posta ile bul
+    client_ip = http_request.client.host if http_request.client else "unknown"
+    attempt_id, buckets = await reserve_attempt(db, request.email, client_ip)
     result = await db.execute(
-        select(User).where(User.email == request.email)
+        select(User).where(normalized_email_expression(User.email) == request.email)
     )
     user = result.scalar_one_or_none()
 
     # 2. Kullanıcı yoksa veya şifre yanlışsa → aynı hata mesajı (güvenlik)
-    if user is None or not verify_password(request.password, user.hashed_password):
+    password_hash = user.hashed_password if user is not None else _DUMMY_PASSWORD_HASH
+    valid_password = await run_in_threadpool(verify_password, request.password, password_hash)
+    if user is None or not valid_password:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="E-posta veya şifre hatalı",
@@ -84,6 +91,7 @@ async def login(
         token_data["station_id"] = str(user.station_id)
 
     access_token = create_access_token(data=token_data)
+    await release_attempt(db, attempt_id, buckets)
 
     return TokenResponse(
         access_token=access_token,
@@ -94,6 +102,7 @@ async def login(
         company_id=str(user.company_id),
         station_id=str(user.station_id) if user.station_id else None,
         individual_credit_enabled=settings.INDIVIDUAL_CREDIT_ENABLED,
+        simulator_enabled=settings.simulator_enabled,
     )
 
 
@@ -120,23 +129,19 @@ async def forgot_password(
         )
 
     result = await db.execute(
-        select(User).where(func.lower(User.email) == str(request.email).lower())
+        select(User).where(normalized_email_expression(User.email) == normalize_email(request.email))
     )
     user = result.scalar_one_or_none()
     if user is not None and user.is_active:
         token = create_password_reset_token(str(user.id), user.hashed_password)
-        reset_url = f"{settings.FRONTEND_URL.rstrip('/')}/login?reset_token={quote(token)}"
+        reset_url = f"{settings.frontend_origin}/login#reset_token={quote(token)}"
         try:
             await run_in_threadpool(send_password_reset_email, user.email, reset_url)
         except (OSError, smtplib.SMTPException, RuntimeError) as exc:
             logger.error("Password reset email delivery failed (%s)", type(exc).__name__)
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Şifre sıfırlama e-postası gönderilemedi. Lütfen daha sonra tekrar deneyin.",
-            ) from exc
 
     return {
-        "message": "E-posta adresi kayıtlıysa şifre sıfırlama bağlantısı gönderildi."
+        "message": "E-posta adresi kayıtlıysa şifre sıfırlama bağlantısı kısa süre içinde ulaşabilir."
     }
 
 
@@ -193,4 +198,5 @@ async def get_me(
         company_id=str(current_user.company_id),
         station_id=str(current_user.station_id) if current_user.station_id else None,
         individual_credit_enabled=settings.INDIVIDUAL_CREDIT_ENABLED,
+        simulator_enabled=settings.simulator_enabled,
     )

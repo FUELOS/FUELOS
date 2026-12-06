@@ -1,10 +1,19 @@
 from decimal import Decimal
-from pydantic_settings import BaseSettings
 from functools import lru_cache
+from typing import Literal
+from urllib.parse import urlsplit
 import warnings
+
+from pydantic_settings import BaseSettings
 
 
 _DEFAULT_SECRET = "CHANGE_ME_TO_A_RANDOM_SECRET_KEY_IN_PRODUCTION"
+_DEVELOPMENT_ORIGINS = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:5188",
+    "http://127.0.0.1:5188",
+)
 
 
 class Settings(BaseSettings):
@@ -25,8 +34,10 @@ class Settings(BaseSettings):
 
     # App
     APP_NAME: str = "FuelOS"
+    APP_ENV: Literal["development", "production"] = "development"
     DEBUG: bool = False
     FRONTEND_URL: str = "http://localhost:5173"
+    SEED_DEMO_DATA: bool | None = None
 
     # Password recovery email (configure through the backend environment)
     SMTP_HOST: str = ""
@@ -63,16 +74,65 @@ class Settings(BaseSettings):
         "env_file_encoding": "utf-8",
     }
 
+    @property
+    def simulator_enabled(self) -> bool:
+        return self.APP_ENV == "development" and self.DEBUG
+
+    @property
+    def demo_seed_enabled(self) -> bool:
+        if self.APP_ENV == "production":
+            return False
+        return self.DEBUG if self.SEED_DEMO_DATA is None else self.SEED_DEMO_DATA
+
+    @property
+    def frontend_origin(self) -> str:
+        try:
+            url = urlsplit(self.FRONTEND_URL)
+            if (
+                url.scheme not in ("http", "https") or not url.hostname
+                or any(char.isspace() for char in self.FRONTEND_URL)
+                or "\\" in self.FRONTEND_URL or "*" in url.hostname
+                or url.username is not None or url.path not in ("", "/")
+                or "?" in self.FRONTEND_URL or "#" in self.FRONTEND_URL
+            ):
+                raise ValueError
+            port = url.port
+        except ValueError:
+            raise RuntimeError("FRONTEND_URL bir HTTP(S) origin olmalıdır.") from None
+
+        hostname = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
+        default_port = 443 if url.scheme == "https" else 80
+        authority = f"{hostname}:{port}" if port is not None and port != default_port else hostname
+        return f"{url.scheme}://{authority}"
+
+    @property
+    def cors_origins(self) -> list[str]:
+        origins = [self.frontend_origin]
+        if self.APP_ENV == "development":
+            origins.extend(origin for origin in _DEVELOPMENT_ORIGINS if origin not in origins)
+        return origins
+
     def validate_security(self) -> None:
-        """Production ortamında zayıf SECRET_KEY kullanımını engelle."""
-        if not self.DEBUG and self.SECRET_KEY == _DEFAULT_SECRET:
-            raise RuntimeError(
-                "[FuelOS] GÜVENLİK HATASI: Production ortamında varsayılan SECRET_KEY kullanılamaz. "
-                ".env dosyasına güçlü bir SECRET_KEY tanımlayın."
-            )
-        if not self.DEBUG and self.SECRET_KEY == _DEFAULT_SECRET:
-            pass  # Yukarıda zaten raise edildi
-        if len(self.SECRET_KEY) < 32 and not self.DEBUG:
+        """Validate configuration before creating the application or DB engine."""
+        origin = self.frontend_origin
+        secret = self.SECRET_KEY.strip()
+        if not secret:
+            raise RuntimeError("SECRET_KEY boş olamaz.")
+        if self.APP_ENV == "production":
+            if self.DEBUG:
+                raise RuntimeError("Production ortamında DEBUG=false olmalıdır.")
+            if self.SEED_DEMO_DATA:
+                raise RuntimeError("Production ortamında SEED_DEMO_DATA=false olmalıdır.")
+            if not origin.startswith("https://"):
+                raise RuntimeError("Production ortamında FRONTEND_URL HTTPS olmalıdır.")
+            if secret == _DEFAULT_SECRET or len(secret) < 32:
+                raise RuntimeError("Production ortamında güçlü bir SECRET_KEY tanımlayın.")
+            pii_key = self.PII_ENCRYPTION_KEY.strip()
+            if pii_key in (_DEFAULT_SECRET, secret) or len(pii_key) < 32:
+                raise RuntimeError("Production ortamında ayrı ve kalıcı bir PII_ENCRYPTION_KEY tanımlayın.")
+        elif not self.DEBUG and secret == _DEFAULT_SECRET:
+            raise RuntimeError("DEBUG=false iken güçlü bir SECRET_KEY tanımlayın.")
+        elif not self.DEBUG and len(secret) < 32:
             warnings.warn(
                 "[FuelOS] UYARI: SECRET_KEY çok kısa (< 32 karakter). "
                 "Güvenlik için en az 64 karakter kullanın.",

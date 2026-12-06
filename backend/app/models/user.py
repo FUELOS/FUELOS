@@ -6,7 +6,7 @@ Sisteme giriş yapabilen kişiler: SuperAdmin, StationManager, Cashier.
 import uuid
 from typing import TYPE_CHECKING, List
 
-from sqlalchemy import Boolean, Enum as SAEnum, ForeignKey, String
+from sqlalchemy import Boolean, Enum as SAEnum, ForeignKey, Index, String, func, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -19,8 +19,22 @@ if TYPE_CHECKING:
     from app.models.station import Station
 
 
+NORMALIZED_EMAIL_INDEX = "uq_users_normalized_email"
+EMAIL_TRIM_CHARACTERS = " \t\n\r\f\v"
+_EMAIL_TRIM_SQL = text(r"E' \t\n\r\f\013'")
+
+
+def normalize_email(value: str) -> str:
+    return value.strip(EMAIL_TRIM_CHARACTERS).lower()
+
+
+def normalized_email_expression(column):
+    return func.lower(func.btrim(column, _EMAIL_TRIM_SQL).collate("und-x-icu"))
+
+
 class User(TimestampMixin, Base):
     __tablename__ = "users"
+    __table_args__ = (Index(NORMALIZED_EMAIL_INDEX, normalized_email_expression(text("email")), unique=True),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

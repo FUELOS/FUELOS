@@ -4,6 +4,7 @@ import { User, Station, UserRole } from "@/types";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { formatDateTime } from "@/lib/utils";
+import { apiErrorMessage } from "@/lib/veresiye";
 import {
   Users,
   UserPlus,
@@ -89,8 +90,8 @@ export const UsersPage: React.FC = () => {
       setPassword("");
       setRole("cashier");
       fetchData();
-    } catch (err: any) {
-      setModalError(err.response?.data?.detail || (language === "tr" ? "Personel eklenirken hata oluştu" : "Error adding user"));
+    } catch (err) {
+      setModalError(apiErrorMessage(err, language === "tr" ? "Personel eklenirken hata oluştu" : "Error adding user"));
     } finally {
       setModalLoading(false);
     }
@@ -316,6 +317,7 @@ export const UsersPage: React.FC = () => {
                   <input
                     type="password"
                     required
+                    minLength={8}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"

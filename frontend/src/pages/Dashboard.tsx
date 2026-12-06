@@ -33,6 +33,7 @@ import {
 export const Dashboard: React.FC = () => {
   const { t, language } = useLanguage();
   const { user: currentUser } = useAuth();
+  const simulatorEnabled = currentUser?.simulator_enabled === true;
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [stations, setStations] = useState<Station[]>([]);
   const [selectedStationId, setSelectedStationId] = useState<string>("");
@@ -346,8 +347,7 @@ export const Dashboard: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* POS + QR + Satış Fiş Butonları */}
-                  <div className="grid grid-cols-3 gap-1.5 mt-3">
+                  <div className={`grid ${simulatorEnabled ? "grid-cols-3" : "grid-cols-1"} gap-1.5 mt-3`}>
                     <button
                       onClick={() => {
                         setTargetShift({
@@ -362,34 +362,38 @@ export const Dashboard: React.FC = () => {
                       <PlusCircle size={11} />
                       <span>{language === "tr" ? "Dolum / Fiş" : "Fill / Slip"}</span>
                     </button>
-                    <button
-                      onClick={() => {
-                        setTargetShift({
-                          shift_id: worker.shift_id,
-                          station_name: worker.station_name,
-                          user_name: worker.user_name,
-                        });
-                        setIsPOSOpen(true);
-                      }}
-                      className="flex items-center justify-center gap-1 py-2 px-1 rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 text-[10px] font-black hover:bg-blue-100 dark:hover:bg-blue-900/40 transition active:scale-95"
-                    >
-                      <CreditCard size={11} />
-                      <span>{language === "tr" ? "Sanal POS" : "Virtual POS"}</span>
-                    </button>
-                    <button
-                      onClick={() => {
-                        setTargetShift({
-                          shift_id: worker.shift_id,
-                          station_name: worker.station_name,
-                          user_name: worker.user_name,
-                        });
-                        setIsQROpen(true);
-                      }}
-                      className="flex items-center justify-center gap-1 py-2 px-1 rounded-xl bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800 text-purple-600 dark:text-purple-400 text-[10px] font-black hover:bg-purple-100 dark:hover:bg-purple-900/40 transition active:scale-95"
-                    >
-                      <ArrowRightLeft size={11} />
-                      <span>QR / FAST</span>
-                    </button>
+                    {simulatorEnabled && (
+                      <>
+                        <button
+                          onClick={() => {
+                            setTargetShift({
+                              shift_id: worker.shift_id,
+                              station_name: worker.station_name,
+                              user_name: worker.user_name,
+                            });
+                            setIsPOSOpen(true);
+                          }}
+                          className="flex items-center justify-center gap-1 py-2 px-1 rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 text-[10px] font-black hover:bg-blue-100 dark:hover:bg-blue-900/40 transition active:scale-95"
+                        >
+                          <CreditCard size={11} />
+                          <span>{language === "tr" ? "Sanal POS" : "Virtual POS"}</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setTargetShift({
+                              shift_id: worker.shift_id,
+                              station_name: worker.station_name,
+                              user_name: worker.user_name,
+                            });
+                            setIsQROpen(true);
+                          }}
+                          className="flex items-center justify-center gap-1 py-2 px-1 rounded-xl bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800 text-purple-600 dark:text-purple-400 text-[10px] font-black hover:bg-purple-100 dark:hover:bg-purple-900/40 transition active:scale-95"
+                        >
+                          <ArrowRightLeft size={11} />
+                          <span>QR / FAST</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -899,7 +903,7 @@ export const Dashboard: React.FC = () => {
       />
 
       {/* POS Simülatör Modal */}
-      {targetShift && (
+      {simulatorEnabled && targetShift && (
         <POSSimulatorModal
           isOpen={isPOSOpen}
           shiftId={targetShift.shift_id}
@@ -913,7 +917,7 @@ export const Dashboard: React.FC = () => {
       )}
 
       {/* QR / FAST Simülatör Modal */}
-      {targetShift && (
+      {simulatorEnabled && targetShift && (
         <QRSimulatorModal
           isOpen={isQROpen}
           shiftId={targetShift.shift_id}

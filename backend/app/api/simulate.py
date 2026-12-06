@@ -24,7 +24,7 @@ from app.models.base import ShiftStatus, TransactionType, PaymentMethod, UserRol
 
 def _require_simulator_enabled() -> None:
     """Simulatorler yalnizca DEBUG/gelistirme ortaminda acik; canlida sahte islem eklenemez."""
-    if not get_settings().DEBUG:
+    if not get_settings().simulator_enabled:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 
 

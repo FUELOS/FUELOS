@@ -5,16 +5,32 @@ Login request/response ve token modelleri.
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
+from app.models.user import normalize_email
+
 
 class LoginRequest(BaseModel):
     """Kullanıcı giriş isteği."""
-    email: str
-    password: str
+    email: str = Field(max_length=255)
+    password: str = Field(max_length=72)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_login_email(cls, value):
+        if not isinstance(value, str):
+            return value
+        if "\x00" in value:
+            raise ValueError("Geçersiz e-posta adresi")
+        return normalize_email(value)
 
 
 class PasswordResetRequest(BaseModel):
     """Request an email with a one-time password reset link."""
     email: EmailStr
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_reset_email(cls, value):
+        return normalize_email(value) if isinstance(value, str) else value
 
 
 class PasswordResetCompleteRequest(BaseModel):
@@ -41,3 +57,4 @@ class TokenResponse(BaseModel):
     company_id: str
     station_id: str | None = None
     individual_credit_enabled: bool = True
+    simulator_enabled: bool = False

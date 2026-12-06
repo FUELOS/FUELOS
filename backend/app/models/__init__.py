@@ -22,6 +22,8 @@ from app.models.shift import Shift
 from app.models.transaction import Transaction
 from app.models.pump import Pump
 from app.models.financial_request import FinancialRequest
+from app.models.login_attempt import LoginAttempt
+from app.models.tc_verification_failures import TcVerificationFailures
 from app.models.zk_preview_handoff import ZKPreviewHandoff
 from app.models.credit import (
     CreditAccessLog,

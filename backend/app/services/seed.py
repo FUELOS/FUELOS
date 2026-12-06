@@ -1,13 +1,13 @@
 """
 FuelOS — Seed servisi.
-İlk SuperAdmin ve demo Company oluşturur.
-Uygulama başlatıldığında çalışır — eğer hiç kullanıcı yoksa seed yapar.
+Yerel geliştirme için ilk SuperAdmin ve demo şirketi oluşturur.
 """
 
 import logging
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.models.company import Company
 from app.models.user import User
 from app.models.base import UserRole
@@ -27,6 +27,9 @@ async def seed_initial_data(db: AsyncSession) -> None:
     Veritabanında hiç kullanıcı yoksa ilk SuperAdmin'i oluşturur.
     Zaten kullanıcı varsa hiçbir şey yapmaz (idempotent).
     """
+    if get_settings().APP_ENV == "production":
+        raise RuntimeError("Demo verisi production ortamında oluşturulamaz.")
+
     # Kullanıcı sayısını kontrol et
     result = await db.execute(select(func.count(User.id)))
     user_count = result.scalar()
@@ -59,4 +62,3 @@ async def seed_initial_data(db: AsyncSession) -> None:
 
     logger.info(f"✅ SuperAdmin oluşturuldu: {DEFAULT_ADMIN_EMAIL}")
     logger.info(f"✅ Demo şirket oluşturuldu: {DEFAULT_COMPANY_NAME}")
-    logger.info(f"⚠️  Varsayılan şifre: {DEFAULT_ADMIN_PASSWORD} — Production'da değiştirin!")

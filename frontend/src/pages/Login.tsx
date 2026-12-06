@@ -1,21 +1,38 @@
-import React, { useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { apiClient } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/veresiye";
 import { Fuel, Lock, Mail, AlertCircle, Loader2, ArrowRight, ArrowLeft } from "lucide-react";
 
 export const Login: React.FC = () => {
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { pathname, search, hash, state } = useLocation();
   const { login } = useAuth();
-  const resetToken = searchParams.get("reset_token");
-  const [mode, setMode] = useState<"login" | "forgot" | "reset">(resetToken ? "reset" : "login");
+  const [resetToken, setResetToken] = useState<string | null>(null);
+  const [mode, setMode] = useState<"login" | "forgot" | "reset">("login");
   const [email, setEmail] = useState<string>("");
   const [password, setPassword] = useState<string>("");
   const [confirmPassword, setConfirmPassword] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const query = new URLSearchParams(search);
+    const fragment = new URLSearchParams(hash.slice(1));
+    const tokenInFragment = fragment.has("reset_token");
+    if (!tokenInFragment && !query.has("reset_token")) return;
+
+    setResetToken(fragment.get("reset_token") || query.get("reset_token") || null);
+    setMode("reset");
+    query.delete("reset_token");
+    fragment.delete("reset_token");
+    navigate(
+      { pathname, search: query.toString(), hash: tokenInFragment ? fragment.toString() : hash },
+      { replace: true, state },
+    );
+  }, [pathname, search, hash, state, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,17 +59,17 @@ export const Login: React.FC = () => {
         });
         setNotice(response.data.message);
         setMode("login");
+        setResetToken(null);
         setPassword("");
         setConfirmPassword("");
-        setSearchParams({}, { replace: true });
       } else {
         await login(email, password);
         navigate("/");
       }
-    } catch (err: any) {
-      const msg = err.response?.data?.detail
-        || (mode === "login" ? "Giriş başarısız. Lütfen bilgilerinizi kontrol edin." : "İşlem tamamlanamadı. Lütfen tekrar deneyin.");
-      setError(msg);
+    } catch (err) {
+      setError(apiErrorMessage(err, mode === "login"
+        ? "Giriş başarısız. Lütfen bilgilerinizi kontrol edin."
+        : "İşlem tamamlanamadı. Lütfen tekrar deneyin."));
     } finally {
       setLoading(false);
     }

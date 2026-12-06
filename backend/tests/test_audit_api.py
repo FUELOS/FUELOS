@@ -17,12 +17,20 @@ from app.database import async_session_factory, engine
 from app.models.base import PaymentMethod, TransactionType
 from app.models.transaction import Transaction
 from app.main import app
+from app.services import rate_limit
 
 
 @pytest.mark.skipif(engine.url.host not in ('127.0.0.1', 'localhost') or 'audit' not in (engine.url.database or ''),
                     reason='Requires a migrated, seeded disposable audit database')
 def test_audit_api_regressions(monkeypatch):
-    asyncio.run(_run(monkeypatch))
+    async def run():
+        try:
+            await _run(monkeypatch)
+        finally:
+            await rate_limit.engine.dispose()
+            await engine.dispose()
+
+    asyncio.run(run())
 
 
 async def _run(monkeypatch):
@@ -50,7 +58,7 @@ async def _run(monkeypatch):
                     json=dict(name=f'Audit {suffix} {i}', code=f'FX-{suffix}-{i}', city='Ankara')) for i in range(2)]
         users, auth = {}, {}
         for name, role in [('manager', 'station_manager'), ('cashier', 'cashier'), ('other', 'cashier'), ('target', 'cashier')]:
-            email = f'{name}.{suffix}@audit.test'
+            email = f'{name}.{suffix}@audit.fuelos.com'
             users[name] = await req('POST', '/users', admin, 201, json=dict(email=email,
                 password='AuditOnly2026!', full_name=f'Audit {name}', role=role, station_id=stations[0]['id']))
             auth[name] = await login(email)
@@ -79,9 +87,15 @@ async def _run(monkeypatch):
                     json={**sale, 'transaction_time':'2020-01-01T10:00:00Z'})
         await check('future sale', 'POST', '/transactions', cashier,
                     json={**sale, 'transaction_time':(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()})
-        for endpoint in ('pos', 'qr'):
-            await check('other cashier simulator', 'POST', '/simulate/' + endpoint, cashier, (403,),
-                        json=dict(shift_id=other_shift['id'], amount=25, liters=1))
+        with monkeypatch.context() as simulator:
+            simulator.setattr(get_settings(), 'DEBUG', False)
+            for endpoint in ('pos', 'qr'):
+                await check('disabled simulator', 'POST', '/simulate/' + endpoint, cashier, (404,),
+                            json=dict(shift_id=other_shift['id'], amount=25, liters=1))
+            simulator.setattr(get_settings(), 'DEBUG', True)
+            for endpoint in ('pos', 'qr'):
+                await check('other cashier simulator', 'POST', '/simulate/' + endpoint, cashier, (403,),
+                            json=dict(shift_id=other_shift['id'], amount=25, liters=1))
         await check('foreign shift pump', 'POST', '/shifts/open', mgr,
                     json=dict(station_id=stations[0]['id'], opening_cash='0', pump_id=pumps[1]['id']))
         await check('role escalation', 'PATCH', '/users/' + users['target']['id'], mgr, (403,), json={'role':'super_admin'})
@@ -173,5 +187,4 @@ async def _run(monkeypatch):
         await check('retry after station transfer', 'POST', '/veresiye/payments',
                     {**moved_mgr,'Idempotency-Key':key['Idempotency-Key']}, (404,), json=payment)
         await req('PATCH', '/users/' + users['manager']['id'], admin, json={'station_id':stations[0]['id']})
-    await engine.dispose()
     assert not failures, '\n'.join(failures)
