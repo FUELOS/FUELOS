@@ -31,8 +31,14 @@ async def _flush_user(db: AsyncSession):
     try:
         await db.flush()
     except IntegrityError as exc:
-        constraint = getattr(exc.orig.__cause__, "constraint_name", None)
-        if constraint in {NORMALIZED_EMAIL_INDEX, "users_email_key", "ix_users_email"}:
+        original = exc.orig
+        constraint = getattr(original, "constraint_name", None)
+        sqlstate = getattr(original, "sqlstate", None)
+        if sqlstate == "23505" and constraint in {
+            NORMALIZED_EMAIL_INDEX,
+            "users_email_key",
+            "ix_users_email",
+        }:
             raise _email_conflict() from None
         raise
 

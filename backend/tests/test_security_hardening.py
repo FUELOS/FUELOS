@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, func, select
 
 from app.api import auth, simulate
+from app.api import users as users_api
 from app.auth import dependencies
 from app.auth.security import create_access_token, create_password_reset_token
 from app.config import get_settings
@@ -61,6 +62,127 @@ def test_user_update_password_rules():
 
 def test_login_request_normalizes_email():
     assert LoginRequest(email="  ADMIN@fuelos.com ", password="example").email == "admin@fuelos.com"
+
+
+def test_email_unique_violation_uses_driver_constraint_name():
+    from sqlalchemy.exc import IntegrityError
+
+    async def flush(_exc):
+        class Db:
+            async def flush(self):
+                raise _exc
+
+        await users_api._flush_user(Db())
+
+    duplicate = IntegrityError(
+        "insert", {}, SimpleNamespace(
+            constraint_name=users_api.NORMALIZED_EMAIL_INDEX, sqlstate="23505"
+        )
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(flush(duplicate))
+    assert exc.value.status_code == 409
+
+    unknown = IntegrityError("insert", {}, SimpleNamespace(
+        constraint_name="other_unique_key", sqlstate="23505"
+    ))
+    with pytest.raises(IntegrityError) as exc:
+        asyncio.run(flush(unknown))
+    assert exc.value is unknown
+
+
+def test_inactive_valid_login_releases_reserved_attempt(monkeypatch):
+    user = SimpleNamespace(
+        hashed_password="hash", is_active=False, id=uuid.uuid4(), email="disabled@example.com"
+    )
+    released = []
+    commits = []
+    reservations = []
+
+    class Db:
+        async def execute(self, _statement):
+            return SimpleNamespace(scalar_one_or_none=lambda: user)
+
+        async def commit(self):
+            commits.append(True)
+
+    async def reserve(*_args):
+        reservations.append(_args)
+        return uuid.uuid4(), ("i:test", "p:test")
+
+    async def release(*args):
+        released.append(args)
+
+    monkeypatch.setattr(auth, "reserve_attempt", reserve)
+    monkeypatch.setattr(auth, "release_attempt", release)
+    monkeypatch.setattr(auth, "verify_password", lambda *_args: True)
+    request = LoginRequest(email="disabled@example.com", password="correct-password")
+    http_request = auth.Request({"type": "http", "client": ("203.0.113.7", 1234)})
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(auth.login(request, http_request, Db()))
+
+    assert exc.value.status_code == 403
+    assert len(released) == 1
+    assert commits == [True]
+    assert reservations[0][2] == "203.0.113.7"
+
+
+def test_failed_password_keeps_reserved_attempt(monkeypatch):
+    user = SimpleNamespace(hashed_password="hash", is_active=True)
+    released = []
+
+    class Db:
+        async def execute(self, _statement):
+            return SimpleNamespace(scalar_one_or_none=lambda: user)
+
+    async def reserve(*_args):
+        return uuid.uuid4(), ("i:test", "p:test")
+
+    async def release(*args):
+        released.append(args)
+
+    monkeypatch.setattr(auth, "reserve_attempt", reserve)
+    monkeypatch.setattr(auth, "release_attempt", release)
+    monkeypatch.setattr(auth, "verify_password", lambda *_args: False)
+    request = LoginRequest(email="user@example.com", password="wrong-password")
+    http_request = auth.Request({"type": "http", "client": ("203.0.113.7", 1234)})
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(auth.login(request, http_request, Db()))
+
+    assert exc.value.status_code == 401
+    assert released == []
+
+
+def test_uvicorn_proxy_headers_only_trust_configured_proxy():
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    async def client_seen_by_app(client):
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/",
+            "raw_path": b"/",
+            "query_string": b"",
+            "headers": [(b"x-forwarded-for", b"198.51.100.24")],
+            "server": ("api.internal", 8000),
+            "client": client,
+        }
+        seen = []
+
+        async def app(inner_scope, _receive, _send):
+            seen.append(inner_scope["client"][0])
+
+        middleware = ProxyHeadersMiddleware(app, trusted_hosts=["10.0.0.1"])
+        await middleware(scope, None, None)
+        return seen[0]
+
+    assert asyncio.run(client_seen_by_app(("10.0.0.1", 9000))) == "198.51.100.24"
+    assert asyncio.run(client_seen_by_app(("10.0.0.2", 9000))) == "10.0.0.2"
 
 
 def test_simulator_disabled_outside_debug(monkeypatch):

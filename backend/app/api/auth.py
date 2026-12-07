@@ -74,6 +74,11 @@ async def login(
 
     # 3. Hesap aktif mi?
     if not user.is_active:
+        await release_attempt(db, attempt_id, buckets)
+        # The 403 raised below makes the request dependency roll back its session.
+        # Commit the reservation removal first so a valid password for a disabled
+        # account does not consume the failed-login budget.
+        await db.commit()
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Hesap deaktif edilmiş. Yöneticinizle iletişime geçin.",
