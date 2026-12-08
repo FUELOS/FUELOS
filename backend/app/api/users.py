@@ -9,10 +9,11 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models.user import User
+from app.models.user import NORMALIZED_EMAIL_INDEX, User, normalized_email_expression
 from app.models.station import Station
 from app.models.base import UserRole
 from app.auth.dependencies import get_current_user, require_role
@@ -20,6 +21,26 @@ from app.auth.security import hash_password
 from app.schemas.user import UserCreate, UserUpdate, UserResponse
 
 router = APIRouter(prefix="/api/users", tags=["Users"])
+
+
+def _email_conflict() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Bu e-posta zaten kayıtlı")
+
+
+async def _flush_user(db: AsyncSession):
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        original = exc.orig
+        constraint = getattr(original, "constraint_name", None)
+        sqlstate = getattr(original, "sqlstate", None)
+        if sqlstate == "23505" and constraint in {
+            NORMALIZED_EMAIL_INDEX,
+            "users_email_key",
+            "ix_users_email",
+        }:
+            raise _email_conflict() from None
+        raise
 
 
 @router.get("", response_model=list[UserResponse])
@@ -123,12 +144,11 @@ async def create_user(
             )
 
     # E-posta benzersizlik kontrolü
-    existing = await db.execute(select(User).where(User.email == data.email))
-    if existing.scalar_one_or_none() is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Bu e-posta zaten kayıtlı: {data.email}",
-        )
+    existing = await db.scalar(
+        select(User.id).where(normalized_email_expression(User.email) == data.email).limit(1)
+    )
+    if existing is not None:
+        raise _email_conflict()
 
     user = User(
         company_id=current_user.company_id,
@@ -139,7 +159,7 @@ async def create_user(
         role=data.role,
     )
     db.add(user)
-    await db.flush()
+    await _flush_user(db)
     await db.refresh(user)
     return user
 
@@ -207,14 +227,13 @@ async def update_user(
 
     # E-posta değişiyorsa benzersizlik kontrolü
     if "email" in update_data and update_data["email"] != user.email:
-        existing = await db.execute(
-            select(User).where(User.email == update_data["email"])
+        existing = await db.scalar(
+            select(User.id).where(
+                normalized_email_expression(User.email) == update_data["email"], User.id != user.id,
+            ).limit(1)
         )
-        if existing.scalar_one_or_none() is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Bu e-posta zaten kayıtlı: {update_data['email']}",
-            )
+        if existing is not None:
+            raise _email_conflict()
 
     # Şifre değişiyorsa hashle
     if "password" in update_data:
@@ -225,6 +244,6 @@ async def update_user(
     for field, value in update_data.items():
         setattr(user, field, value)
 
-    await db.flush()
+    await _flush_user(db)
     await db.refresh(user)
     return user

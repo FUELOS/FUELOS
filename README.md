@@ -4,12 +4,6 @@
 FuelOS; akaryakıt dağıtım şirketleri ve bayiler için fiziksel pompa, otomasyon ve yazar kasa altyapılarına doğrudan dokunmadan, onların üzerine kurulan yüksek güvenlikli çok kiracılı (multi-tenant) SaaS operasyon, kurumsal lisanslama ve **Midnight Zero-Knowledge (ZK)** kriptografik mutabakat katmanıdır.
 
 ---
-Giriş;
-Süper Admin: admin@fuelos.com — FuelOS2026!
-
-İstasyon Müdürü: mudur@fuelos.com — Mudur2026!
-
-Kasiyer: kasiyer@fuelos.com — Kasiyer2026!
 
 ## 🌟 Temel Yetenekler & Mimari Katmanlar (Core Architecture)
 
@@ -51,6 +45,7 @@ Kasiyer: kasiyer@fuelos.com — Kasiyer2026!
 - **Tam TR / EN Desteği:** Navbar üzerinden tek tıkla dil değişimi; tüm tablolar, grafikler, ayarlar ve simülatörler anında seçilen dile çevrilir.
 
 ### 6. 📟 Sanal Donanım & Ödeme Simülatörleri
+- **Geliştirme ortamı:** Bu araçlar `APP_ENV=development` ve `DEBUG=true` ile açılır.
 - **Sanal POS Cihazı:** Gerçekçi banka POS cihazı arayüzü, tuş takımı, temassız kart okutma ve banka onay slip dekontu üretimi.
 - **Dinamik FAST / QR Transfer:** Dinamik QR kodu üretimi, 120 saniyelik geçerlilik sayacı ve banka dekontu simülasyonu.
 
@@ -69,7 +64,7 @@ Production'da `backend/.env` içinde ayrı ve kalıcı bir `PII_ENCRYPTION_KEY` 
 
 ## 🔑 Geliştirme Ortamı Hesapları
 
-Yerel geliştirme seed hesabı `backend/app/services/seed.py` içinde tanımlıdır. Seed parolalarını yalnızca yerel geliştirmede kullanın ve dağıtım öncesinde değiştirin; gerçek hesap parolalarını README'ye veya kaynak denetimine eklemeyin.
+Boş bir yerel geliştirme veritabanına demo yönetici oluşturmak için `backend/.env` içinde `APP_ENV=development` ve `SEED_DEMO_DATA=true` kullanın. Demo hesap bilgileri `backend/app/services/seed.py` içinde tanımlıdır.
 
 ---
 
@@ -104,6 +99,9 @@ docker compose up -d
 ```bash
 cd backend
 
+# İlk yerel kurulumda .env.example dosyasını .env olarak kopyalayın.
+# SECRET_KEY alanını doldurun. Demo hesap için SEED_DEMO_DATA=true ayarlayın.
+
 # Sanal ortamı aktive edin (Windows PowerShell)
 .\venv\Scripts\Activate.ps1
 
@@ -134,6 +132,16 @@ SMTP_USE_SSL=true
 ```
 
 SMTP kimlik bilgilerini kaynak koduna veya Git'e eklemeyin. Gmail için normal hesap şifresi yerine Google Uygulama Şifresi kullanın. Başka sağlayıcılarda SMTP host/port ve TLS ayarlarını sağlayıcının verdiği değerlere göre değiştirin. Şifre sıfırlama bağlantıları 30 dakika geçerlidir.
+
+#### Canlı ortam ayarları
+
+- `APP_ENV=production`, `DEBUG=false`, `SEED_DEMO_DATA=false` ve uygulamanın tarayıcıdan açıldığı HTTPS adresini `FRONTEND_URL` olarak ayarlayın. Tarayıcıdan gelen çapraz kaynak istekleri bu adresle sınırlandırılır.
+- API ters vekil (reverse proxy) arkasındaysa Uvicorn'u `--proxy-headers --forwarded-allow-ips="<vekil-IP-veya-CIDR>"` ile başlatın; listeye yalnızca güvenilir vekillerin IP adreslerini yazın (`*` kullanmayın). Vekil, dış istemciden gelen `X-Forwarded-For` başlığını yeniden oluşturmalı ve API'ye dışarıdan doğrudan erişim kapalı olmalıdır. Böylece giriş sınırı Uvicorn'un doğruladığı `request.client.host` değerini kullanır.
+- Giriş denemeleri PostgreSQL'de ortak sayılır. 15 dakikada aynı e-posta ve IP için 5, aynı IP genelinde 30 başarısız veya devam eden deneme sınırı vardır. Sınırı aşan istekler, yeniden deneme süresiyle birlikte HTTP 429 alır.
+- Backend'i güncellemeden önce hedef veritabanını yedekleyin ve `backend` dizininde `python -m alembic upgrade head` çalıştırın. E-posta normalizasyonu için PostgreSQL'de `und-x-icu` karşılaştırma düzeni gerekir. Geçiş çakışan kullanıcı e-postaları bulursa durur. Hesapların sahipliğini doğrulayıp çakışmaları çözün ve komutu yeniden çalıştırın.
+- `SECRET_KEY` ve `PII_ENCRYPTION_KEY` için birbirinden farklı, kalıcı rastgele değerler kullanın. Yeni değer gerektiğinde `python -c "import secrets; print(secrets.token_hex(32))"` komutunu her anahtar için ayrı çalıştırın. Anahtarları sunucunun gizli ayarlarında saklayın.
+- Mevcut veriler `PII_ENCRYPTION_KEY` tanımlı olmadan yazıldıysa önceki `SECRET_KEY` değeri şifreleme için de kullanılmıştır. Eski anahtarı güvenli şekilde saklayın. Yedek üzerinde kayıt ve belgelerin okunabilirliğini doğrulayın. Güvenli bir önceki anahtar varsa JWT anahtarını yenileyip önceki değeri PII anahtarı olarak taşıyabilirsiniz. Önceki değer herkese açık veya zayıfsa canlıya geçmeden önce kayıtları ve belgeleri yeni anahtarla yeniden şifreleyip T.C. kimlik arama özetlerini güncelleyin.
+- Daha önce oluşturulmuş demo hesapları devre dışı bırakın veya parolalarını değiştirin. Boş canlı veritabanı için ilk yetkili hesabı dağıtım sırasında güvenli şekilde oluşturun.
 
 ### 3. Frontend Başlatma
 ```bash

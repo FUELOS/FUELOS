@@ -81,7 +81,7 @@ async def create_credit_sale(
     credit_company_id: uuid.UUID | None = None
     credit_customer_id: uuid.UUID | None = None
     identity_verified = False
-    rate_limit.ensure_allowed(user.id)
+    await rate_limit.ensure_allowed(user.id)
 
     if credit.account_type == CreditAccountType.CORPORATE:
         target_company_id = credit.credit_company_id
@@ -130,7 +130,7 @@ async def create_credit_sale(
             amount=transaction.amount,
         )
         if credit.driver_tc and {"driver_tc_mismatch", "driver_not_found"} & set(res.reasons):
-            rate_limit.record_failure(user.id)
+            await rate_limit.record_failure(user.id)
         if res.reasons or (verify_identity and not res.identity_verified):
             detail = (
                 credit_verification.reason_message(res.reasons)
@@ -167,7 +167,7 @@ async def create_credit_sale(
             amount=transaction.amount,
         )
         if "customer_tc_mismatch" in res.reasons:
-            rate_limit.record_failure(user.id)
+            await rate_limit.record_failure(user.id)
         if res.reasons or (verify_identity and not res.identity_verified):
             detail = (
                 credit_verification.reason_message(res.reasons)

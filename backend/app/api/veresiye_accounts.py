@@ -858,7 +858,7 @@ async def verify_corporate_sale(
     db: AsyncSession = Depends(get_db),
 ):
     """Plaka, şirket yetkisi ve sürücü T.C. kimlik eşleşmesini satış öncesi kontrol eder."""
-    rate_limit.ensure_allowed(current_user.id)
+    await rate_limit.ensure_allowed(current_user.id)
     station_id = await credit_access.resolve_station_id(db, current_user, body.station_id)
     res = await credit_verification.verify_corporate(
         db,
@@ -871,7 +871,7 @@ async def verify_corporate_sale(
         amount=body.amount if credit_access.is_manager(current_user) else None,
     )
     if body.driver_tc and {"driver_tc_mismatch", "driver_not_found"} & set(res.reasons):
-        rate_limit.record_failure(current_user.id)
+        await rate_limit.record_failure(current_user.id)
     manager = credit_access.is_manager(current_user)
     active_drivers = (
         [_driver_response(d, is_manager=manager) for d in sorted(res.company.drivers, key=lambda x: x.full_name.lower()) if d.is_active]
@@ -970,7 +970,7 @@ async def lookup_customer_by_tc(
     db: AsyncSession = Depends(get_db),
 ):
     """T.C. kimlik numarası kör indeksiyle istasyonda bireysel müşteri arar."""
-    rate_limit.ensure_allowed(current_user.id)
+    await rate_limit.ensure_allowed(current_user.id)
     station_id = await credit_access.resolve_station_id(db, current_user, body.station_id)
     tc_hash = pii.tc_blind_index(body.tc_no)
     customer = await db.scalar(
@@ -980,7 +980,7 @@ async def lookup_customer_by_tc(
         )
     )
     if customer is None:
-        rate_limit.record_failure(current_user.id)
+        await rate_limit.record_failure(current_user.id)
         await credit_access.record_access_log(
             db,
             station_id=station_id,
@@ -1023,7 +1023,7 @@ async def create_customer(
             detail="Kasiyer bireysel müşteri için özel kredi limiti veya vade belirleyemez",
         )
 
-    rate_limit.ensure_allowed(current_user.id)
+    await rate_limit.ensure_allowed(current_user.id)
     station_id = await credit_access.resolve_station_id(db, current_user, data.station_id)
     tc_hash = pii.tc_blind_index(data.tc_no)
 
@@ -1034,7 +1034,7 @@ async def create_customer(
         )
     )
     if dup is not None:
-        rate_limit.record_failure(current_user.id)
+        await rate_limit.record_failure(current_user.id)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Bu T.C. kimlik numarasıyla kayıtlı bir müşteri zaten var",

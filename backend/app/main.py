@@ -1,6 +1,6 @@
 """
 FuelOS — FastAPI ana uygulama.
-Tüm router'ları bağlar, CORS'u yapılandırır, başlangıçta seed çalıştırır.
+Tüm router'ları bağlar, CORS'u yapılandırır ve geliştirme verisini hazırlar.
 """
 
 import logging
@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.database import async_session_factory
+from app.services import rate_limit
 from app.services.seed import seed_initial_data
 
 # ─── Router import'ları ───
@@ -48,17 +49,20 @@ logger = logging.getLogger(__name__)
 # ─── Lifespan (startup/shutdown) ───
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Uygulama başlatıldığında seed çalıştırır."""
+    """Yerel demo verisi etkinse başlangıçta oluşturur."""
     logger.info(f"🚀 {settings.APP_NAME} başlatılıyor...")
 
-    # Veritabanı seed — ilk SuperAdmin oluştur
-    try:
-        async with async_session_factory() as session:
-            await seed_initial_data(session)
-    except Exception as e:
-        logger.warning(f"Seed çalıştırılamadı (DB bağlantısı olmayabilir): {e}")
+    if settings.demo_seed_enabled:
+        try:
+            async with async_session_factory() as session:
+                await seed_initial_data(session)
+        except Exception as exc:
+            logger.warning("Demo verisi oluşturulamadı (%s)", type(exc).__name__)
 
-    yield
+    try:
+        yield
+    finally:
+        await rate_limit.engine.dispose()
 
     logger.info(f"👋 {settings.APP_NAME} kapatılıyor...")
 
@@ -71,11 +75,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS — Frontend (React Vite dev server) ile iletişim
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173",
-                   "http://localhost:5188", "http://127.0.0.1:5188"],
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
